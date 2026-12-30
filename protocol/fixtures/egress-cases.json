@@ -1,0 +1,259 @@
+[
+  {
+    "name": "explicit-offline",
+    "payload": {
+      "session": "fixture",
+      "brain": "fixture",
+      "provider": "fake:demo",
+      "decider": "local",
+      "stt": "off",
+      "voice_local": false,
+      "screen_local": true
+    },
+    "expected": {
+      "block_task": false,
+      "reprompt": false,
+      "contains": []
+    }
+  },
+  {
+    "name": "possible-unreported-pointer",
+    "payload": {
+      "session": "fixture",
+      "brain": "fixture",
+      "provider": "fake:demo",
+      "decider": "local",
+      "stt": "off",
+      "voice_local": false,
+      "screen_local": false
+    },
+    "expected": {
+      "block_task": false,
+      "reprompt": true,
+      "contains": []
+    }
+  },
+  {
+    "name": "legacy-locality-absent",
+    "payload": {
+      "session": "fixture",
+      "brain": "fixture",
+      "provider": "fake:demo",
+      "decider": "local",
+      "stt": "off",
+      "voice_local": false
+    },
+    "expected": {
+      "block_task": false,
+      "reprompt": true,
+      "contains": []
+    }
+  },
+  {
+    "name": "blank-planner",
+    "payload": {
+      "session": "fixture",
+      "brain": "fixture",
+      "provider": "  ",
+      "decider": "local",
+      "stt": "off",
+      "voice_local": false,
+      "screen_local": true
+    },
+    "expected": {
+      "block_task": false,
+      "reprompt": true,
+      "contains": []
+    }
+  },
+  {
+    "name": "provider-null",
+    "payload": {
+      "session": "fixture",
+      "brain": "fixture",
+      "provider": null,
+      "decider": "local",
+      "stt": "off",
+      "voice_local": false,
+      "screen_local": true
+    },
+    "expected": {
+      "block_task": false,
+      "reprompt": true,
+      "contains": []
+    }
+  },
+  {
+    "name": "planner-opencode",
+    "payload": {
+      "session": "fixture",
+      "brain": "fixture",
+      "provider": "opencode:openrouter/vendor/vision",
+      "decider": "local",
+      "stt": "off",
+      "voice_local": false,
+      "screen_local": true
+    },
+    "expected": {
+      "block_task": true,
+      "reprompt": true,
+      "contains": [
+        "OpenCode",
+        "openrouter",
+        "vendor/vision"
+      ]
+    }
+  },
+  {
+    "name": "loopback-does-not-certify-inference",
+    "payload": {
+      "session": "fixture",
+      "brain": "fixture",
+      "provider": "opencode:ollama/vision",
+      "decider": "local",
+      "stt": "off",
+      "voice_local": false,
+      "screen_local": true
+    },
+    "expected": {
+      "block_task": true,
+      "reprompt": true,
+      "contains": [
+        "OpenCode",
+        "ollama",
+        "vision"
+      ]
+    }
+  },
+  {
+    "name": "split-offline",
+    "payload": {
+      "session": "fixture",
+      "brain": "fixture",
+      "provider": "fake:demo",
+      "decider": "split:local|heuristic",
+      "stt": "off",
+      "voice_local": false,
+      "screen_local": true
+    },
+    "expected": {
+      "block_task": false,
+      "reprompt": false,
+      "contains": []
+    }
+  },
+  {
+    "name": "split-hosted",
+    "payload": {
+      "session": "fixture",
+      "brain": "fixture",
+      "provider": "fake:demo",
+      "decider": "split:local|structured:openrouter:example/model",
+      "stt": "off",
+      "voice_local": false,
+      "screen_local": false
+    },
+    "expected": {
+      "block_task": false,
+      "reprompt": true,
+      "contains": [
+        "OpenRouter"
+      ]
+    }
+  },
+  {
+    "name": "split-two-hosted",
+    "payload": {
+      "session": "fixture",
+      "brain": "fixture",
+      "provider": "fake:demo",
+      "decider": "split:structured:openrouter:example/model|structured:anthropic:example",
+      "stt": "off",
+      "voice_local": false,
+      "screen_local": false
+    },
+    "expected": {
+      "block_task": false,
+      "reprompt": true,
+      "contains": [
+        "OpenRouter",
+        "Anthropic"
+      ]
+    }
+  },
+  {
+    "name": "split-opencode",
+    "payload": {
+      "session": "fixture",
+      "brain": "fixture",
+      "provider": "fake:demo",
+      "decider": "split:structured:openrouter:example/routed|structured:opencode:openai/vision",
+      "stt": "off",
+      "voice_local": false,
+      "screen_local": false
+    },
+    "expected": {
+      "block_task": true,
+      "reprompt": true,
+      "contains": [
+        "OpenRouter",
+        "OpenCode",
+        "openai",
+        "vision"
+      ]
+    }
+  },
+  {
+    "name": "invalid-split",
+    "payload": {
+      "session": "fixture",
+      "brain": "fixture",
+      "provider": "fake:demo",
+      "decider": "split:local|",
+      "stt": "off",
+      "voice_local": false,
+      "screen_local": true
+    },
+    "expected": {
+      "block_task": true,
+      "reprompt": true,
+      "contains": []
+    }
+  },
+  {
+    "name": "nested-split",
+    "payload": {
+      "session": "fixture",
+      "brain": "fixture",
+      "provider": "fake:demo",
+      "decider": "split:local|split:local|local",
+      "stt": "off",
+      "voice_local": false,
+      "screen_local": true
+    },
+    "expected": {
+      "block_task": true,
+      "reprompt": true,
+      "contains": []
+    }
+  },
+  {
+    "name": "opencode-missing-model",
+    "payload": {
+      "session": "fixture",
+      "brain": "fixture",
+      "provider": "opencode:broken",
+      "decider": "local",
+      "stt": "off",
+      "voice_local": false,
+      "screen_local": true
+    },
+    "expected": {
+      "block_task": true,
+      "reprompt": true,
+      "contains": [
+        "OpenCode"
+      ]
+    }
+  }
+]

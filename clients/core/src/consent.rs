@@ -1,13 +1,8 @@
-//! Consent before the first frame of a real run, as the Mac app's disclosure
-//! screen (`Disclosure.Consent`): the user sees who receives the screen, text
-//! and audio, and says yes before anything is captured. The answer is kept
-//! per set of recipients in `~/.freefall/client-consent.json`: a run whose
-//! recipients were all accepted before goes ahead, a new one (another model,
-//! a hosted safety check) asks again. Everything staying on this computer
-//! still needs the first yes.
-//!
-//! `--fake` runs send the fixture frame, never this computer's screen, and do
-//! not ask.
+//! Consent before the first desktop frame. A v2 receipt contains only the
+//! non-secret route identities and their data roles for a verified local
+//! run. Unknown/hosted destinations and private scopes need a fresh yes;
+//! v1 display labels are never promoted to verified route identities.
+//! `--yes` authorizes this run subject to the very same route-policy gate.
 
 use std::collections::BTreeSet;
 use std::io::{BufRead, IsTerminal, Write};
@@ -45,7 +40,30 @@ pub struct Gate {
 
 #[derive(Serialize, Deserialize, Default)]
 struct Stored {
+    version: u8,
     accepted: BTreeSet<String>,
+}
+
+/// The data the user is actually releasing. No app name, URL or credential
+/// belongs in the durable receipt. Private and unmasked runs always ask anew.
+#[derive(Clone, Copy, Default)]
+pub struct Scope {
+    pub private: bool,
+    pub show_password_managers: bool,
+}
+impl Scope {
+    fn description(self) -> String {
+        let screen = if self.private {
+            "only your selected app"
+        } else {
+            "your full screen by default (with a live sharing indicator; use --private <app> for one app only)"
+        };
+        if self.show_password_managers {
+            format!("{screen}, including unmasked password manager windows")
+        } else {
+            screen.into()
+        }
+    }
 }
 
 impl Gate {
@@ -74,7 +92,10 @@ impl Gate {
     /// The recipients accepted so far; None before the first yes.
     fn accepted(&self) -> Option<BTreeSet<String>> {
         let text = std::fs::read_to_string(self.path.as_ref()?).ok()?;
-        serde_json::from_str::<Stored>(&text).ok().map(|s| s.accepted)
+        serde_json::from_str::<Stored>(&text)
+            .ok()
+            .filter(|s| s.version == 2)
+            .map(|s| s.accepted)
     }
 
     fn remember(&self, accepted: BTreeSet<String>) -> Result<(), String> {
@@ -82,26 +103,50 @@ impl Gate {
         if let Some(dir) = path.parent() {
             create_private_dir(dir).map_err(|e| format!("cannot keep the consent in {}: {e}", dir.display()))?;
         }
-        let text = serde_json::to_string_pretty(&Stored { accepted }).expect("a set of strings serializes");
+        let text = serde_json::to_string_pretty(&Stored { version: 2, accepted }).expect("a set of strings serializes");
         std::fs::write(path, text).map_err(|e| format!("cannot keep the consent in {}: {e}", path.display()))
     }
 
-    /// Ok once the user accepted every name in `recipients` (now or on an
-    /// earlier run); an error, and no frame, otherwise. `output` gets the
-    /// line that says which way it went. `idle` runs while the question waits
-    /// for an answer (see [`Ask`]).
-    pub fn check(
+    pub fn check_routes(
+        &mut self,
+        plan: &crate::disclosure::Routes,
+        scope: Scope,
+        output: &mut dyn FnMut(String),
+        idle: &mut dyn FnMut(),
+    ) -> Result<(), String> {
+        plan.task_allowed()?;
+        let receipt = plan
+            .receipt(scope.private || scope.show_password_managers)
+            .map(|keys| keys.into_iter().collect());
+        self.check_policy(&plan.recipients(), scope, receipt, output, idle)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn check(
         &mut self,
         recipients: &[String],
         output: &mut dyn FnMut(String),
         idle: &mut dyn FnMut(),
     ) -> Result<(), String> {
+        self.check_policy(
+            recipients,
+            Scope::default(),
+            Some(recipients.iter().cloned().collect()),
+            output,
+            idle,
+        )
+    }
+
+    fn check_policy(
+        &mut self,
+        recipients: &[String],
+        scope: Scope,
+        receipt: Option<BTreeSet<String>>,
+        output: &mut dyn FnMut(String),
+        idle: &mut dyn FnMut(),
+    ) -> Result<(), String> {
         let before = self.accepted();
-        let new: Vec<&String> = recipients
-            .iter()
-            .filter(|r| !before.as_ref().is_some_and(|a| a.contains(*r)))
-            .collect();
-        if before.is_some() && new.is_empty() {
+        if receipt.is_some() && before == receipt {
             output("consent: accepted on an earlier run for these recipients".into());
             output_sharing(&self.sharing, output);
             return Ok(());
@@ -115,17 +160,13 @@ impl Gate {
             output(format!("consent: accepted with --yes for {whom}"));
         } else {
             let changed = if before.is_some() {
-                let names: Vec<&str> = new.iter().map(|s| s.as_str()).collect();
-                format!(
-                    " The recipients changed since you last accepted: {} is new.",
-                    names.join(", ")
-                )
+                " The route or its scope is new or unverified; the previous consent does not cover it."
             } else {
-                String::new()
+                ""
             };
+            let screen = scope.description();
             let question = format!(
-                "Freefall sends your full screen by default (with a live sharing indicator; use --private <app> \
-                 for one app only), the text you type and the text of the app you use to {whom}, \
+                "Freefall sends {screen}, the text you type and the text of the app you use to {whom}, \
                  while this run lasts.{changed} No screen is sent before you accept. \
                  Press Enter to accept, or type n and Enter to stop: "
             );
@@ -145,9 +186,9 @@ impl Gate {
             }
             output(format!("consent: accepted for {whom}"));
         }
-        let mut accepted = before.unwrap_or_default();
-        accepted.extend(recipients.iter().cloned());
-        self.remember(accepted)?;
+        if let Some(keys) = receipt {
+            self.remember(keys)?;
+        }
         output_sharing(&self.sharing, output);
         Ok(())
     }
@@ -258,7 +299,7 @@ mod tests {
         let d = dir("sets");
         let path = d.join(".freefall").join(FILE);
         let mut out = Vec::new();
-        let (mut g, asked) = gate(&path, false, &[Some("\n"), Some("")]);
+        let (mut g, asked) = gate(&path, false, &[Some("\n"), Some(""), Some("")]);
         g.check(&names(&["Anthropic"]), &mut |l| out.push(l), &mut || {})
             .unwrap();
         assert_eq!(asked.borrow().len(), 1);
@@ -278,14 +319,18 @@ mod tests {
         g.check(&names(&["Anthropic", "OpenAI"]), &mut |l| out.push(l), &mut || {})
             .unwrap();
         assert_eq!(asked.borrow().len(), 2);
-        assert!(asked.borrow()[1].contains("OpenAI is new"), "{:?}", asked.borrow());
-        // A subset of what was accepted is covered.
+        assert!(
+            asked.borrow()[1].contains("OpenAI") && asked.borrow()[1].contains("scope is new"),
+            "{:?}",
+            asked.borrow()
+        );
+        // A different set is not the exact accepted route and scope.
         g.check(&names(&["OpenAI"]), &mut |l| out.push(l), &mut || {}).unwrap();
-        assert_eq!(asked.borrow().len(), 2);
+        assert_eq!(asked.borrow().len(), 3);
         assert!(out[0].starts_with("consent: accepted for Anthropic"), "{out:?}");
         assert!(out[1].contains("earlier run"), "{out:?}");
         let stored = std::fs::read_to_string(&path).unwrap();
-        assert!(stored.contains("Anthropic") && stored.contains("OpenAI"), "{stored}");
+        assert!(!stored.contains("Anthropic") && stored.contains("OpenAI"), "{stored}");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

@@ -236,6 +236,9 @@ pub struct Client<T: Transport> {
     started: Instant,
     ids: u64,
     pub session: Option<String>,
+    /// Latched after an unsupported route or session replacement; a later
+    /// caller of this public client may not bypass the runner by ignoring it.
+    egress_block: Option<&'static str>,
     seq: u32,
     frames: VecDeque<(u32, Mapping)>,
     /// Only ax.query needs the mask, and it always uses the newest frame.
@@ -297,6 +300,8 @@ pub const WINDOW_AWAY: &str = "the window is minimized or on another desktop";
 /// Messages `keep_alive` holds at most; past that it stops reading (TCP holds
 /// the brain back) until `pump` catches up.
 const KEEP_UNREAD: usize = 256;
+const ROUTES_CHANGED: &str = "brain session changed; stop and confirm the new routes before another frame";
+const CLOSED_WHILE_WAITING: &str = "brain disconnected before consent; no screen or task was sent";
 
 impl<T: Transport> Client<T> {
     pub fn new(cfg: ClientConfig, t: T, b: Backends) -> Self {
@@ -308,6 +313,7 @@ impl<T: Transport> Client<T> {
             started: Instant::now(),
             ids: 0,
             session: None,
+            egress_block: Some("the brain has not completed the route handshake; no screen or task was sent"),
             seq: 0,
             frames: VecDeque::new(),
             last_keep: None,
@@ -350,8 +356,21 @@ impl<T: Transport> Client<T> {
         }
         match self.t.recv(timeout) {
             Ok(None) => {}
-            Ok(Some(m)) => self.unread.push_back(Ok(m)),
-            Err(e) => self.unread.push_back(Err(e)),
+            Ok(Some(m)) => {
+                // If the handshake changes while the user reads, do not send
+                // pixels before pump notices its queued session.created.
+                if matches!(&m, Incoming::Text(t) if matches!(BrainEvent::parse(t), Ok(BrainEvent::SessionCreated(_))))
+                {
+                    self.egress_block = Some(ROUTES_CHANGED);
+                } else if matches!(m, Incoming::Closed) {
+                    self.egress_block = Some(CLOSED_WHILE_WAITING);
+                }
+                self.unread.push_back(Ok(m));
+            }
+            Err(e) => {
+                self.egress_block = Some(CLOSED_WHILE_WAITING);
+                self.unread.push_back(Err(e));
+            }
         }
     }
 
@@ -387,6 +406,9 @@ impl<T: Transport> Client<T> {
 
     /// Send `session.create` and wait for `session.created`.
     pub fn start(&mut self, timeout: Duration) -> Result<SessionCreated, String> {
+        if self.session.is_some() {
+            return Err(ROUTES_CHANGED.into());
+        }
         let mut modes = vec![Mode::DryRun];
         if self.cfg.mode != Mode::DryRun {
             modes.push(self.cfg.mode);
@@ -437,15 +459,6 @@ impl<T: Transport> Client<T> {
         // when the deadline passes between the check and the subtraction.
         let deadline = deadline_after(timeout);
         let left = || deadline.saturating_duration_since(Instant::now());
-        let Some(expected) = expected else {
-            while Instant::now() < deadline {
-                let event = self.pump(left()).map_err(another_freefall)?;
-                if let Some(BrainEvent::SessionCreated(c)) = event {
-                    return Ok(c);
-                }
-            }
-            return Err("no session.created from the brain".into());
-        };
         // Until the brain proves the token, nothing it sends is acted on:
         // only session.created is read and every other event is dropped (no
         // command runs, no element table or confirmation reply goes out), as
@@ -457,34 +470,62 @@ impl<T: Transport> Client<T> {
                 Ok(Some(Incoming::Text(t))) => t,
                 Ok(Some(Incoming::Closed)) => {
                     let why = closed(self.t.close_reason());
-                    return Err(another_freefall(format!("{NOT_OURS} ({why})")));
+                    return Err(another_freefall(if expected.is_some() {
+                        format!("{NOT_OURS} ({why})")
+                    } else {
+                        why
+                    }));
                 }
-                Err(e) => return Err(format!("{NOT_OURS} ({e})")),
+                Err(e) => {
+                    return Err(if expected.is_some() {
+                        format!("{NOT_OURS} ({e})")
+                    } else {
+                        e
+                    });
+                }
             };
-            let Ok(BrainEvent::SessionCreated(c)) = BrainEvent::parse(&text) else {
-                continue;
+            // Receiving a command, query or model output cannot authorize
+            // processing it before session.created, even without an owner token.
+            let c = match BrainEvent::parse(&text) {
+                Ok(BrainEvent::SessionCreated(c)) => c,
+                Ok(BrainEvent::Error(_)) => {
+                    return Err("brain refused the session before capture; check the configured model routes".into());
+                }
+                _ => continue,
             };
-            if !c.owner_proof.as_deref().is_some_and(|p| owner::matches(p, &expected)) {
+            if let Some(proof) = &expected
+                && !c.owner_proof.as_deref().is_some_and(|p| owner::matches(p, proof))
+            {
                 return Err(NOT_OURS.into());
             }
             self.handle(&BrainEvent::SessionCreated(c.clone()))?;
             return Ok(c);
         }
-        Err(format!("{NOT_OURS} (no session.created from the brain)"))
+        Err(if expected.is_some() {
+            format!("{NOT_OURS} (no session.created from the brain)")
+        } else {
+            "no session.created from the brain".into()
+        })
     }
 
+    fn require_disclosed_route(&self) -> Result<(), String> {
+        self.egress_block.map_or(Ok(()), |why| Err(why.into()))
+    }
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
+        self.require_disclosed_route()?;
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
     }
 
     /// Capture and send one frame if the scope allows it, then the target's
     /// element table (Private mode). Returns whether a frame was sent.
     pub fn capture_once(&mut self) -> Result<bool, String> {
+        self.require_disclosed_route()?;
         if self.stopped || self.guard.tripped().is_some() {
             return Ok(false);
         }
         // Live layout first (#748): bounds, windows and input must agree
         // with the OS right now, not with startup coordinates.
+        self.b.capture.prepare()?;
         self.b.capture.refresh();
         let display = self.cfg.scope.display();
         let bounds = self.b.capture.display_bounds(display).ok_or("unknown display")?;
@@ -618,6 +659,7 @@ impl<T: Transport> Client<T> {
     /// Receive and handle at most one message, and carry on after a `wait`
     /// that is over. Returns early when a `wait` ends before `timeout`.
     pub fn pump(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
+        self.require_disclosed_route()?;
         let left = |t: Instant| t.saturating_duration_since(Instant::now());
         let timeout = self.wake.map_or(timeout, |t| timeout.min(left(t)));
         let incoming = match self.unread.pop_front() {
@@ -638,7 +680,16 @@ impl<T: Transport> Client<T> {
 
     fn handle(&mut self, event: &BrainEvent) -> Result<(), String> {
         match event {
-            BrainEvent::SessionCreated(c) => self.session = Some(c.session.clone()),
+            BrainEvent::SessionCreated(c) => {
+                if self.session.is_some() {
+                    self.egress_block = Some(ROUTES_CHANGED);
+                    return Err(ROUTES_CHANGED.into());
+                }
+                self.egress_block = crate::disclosure::resolve(c, &|_| None, crate::protocol::DEFAULT_BRAIN_URL)
+                    .task_allowed()
+                    .err();
+                self.session = Some(c.session.clone());
+            }
             BrainEvent::Label(l) => {
                 if matches!(l.label.as_str(), "Paused" | "Listening") {
                     // The task ended. As on macOS, what is left never runs and
@@ -1281,6 +1332,29 @@ mod tests {
             .unwrap();
     }
 
+    #[test]
+    fn a_route_replacement_queued_during_consent_prevents_the_first_capture_and_task() {
+        let (mut c, mut brain) = client(None);
+        created(&mut brain);
+        c.start(Duration::from_secs(1)).unwrap();
+        created(&mut brain);
+        c.keep_alive(Duration::from_millis(25));
+        assert_eq!(c.capture_once().unwrap_err(), ROUTES_CHANGED);
+        assert_eq!(c.send_text("synthetic").unwrap_err(), ROUTES_CHANGED);
+    }
+
+    #[test]
+    fn using_the_core_without_the_cli_cannot_bypass_an_unqualified_route() {
+        let (mut c, mut brain) = client(None);
+        let data = json!({"session":"s", "brain":"fixture","provider":"opencode:fixture/model"});
+        brain
+            .send_text(encode(ev::SESSION_CREATED, Some("s"), 0.0, 1, &data))
+            .unwrap();
+        c.start(Duration::from_secs(1)).unwrap();
+        assert_eq!(c.capture_once().unwrap_err(), crate::disclosure::OPENCODE_BLOCK);
+        assert_eq!(c.send_text("synthetic").unwrap_err(), crate::disclosure::OPENCODE_BLOCK);
+        assert_eq!(c.pump(Duration::ZERO).unwrap_err(), crate::disclosure::OPENCODE_BLOCK);
+    }
     #[test]
     fn start_with_the_longest_timeout_does_not_overflow() {
         let (mut c, mut brain) = client(None);

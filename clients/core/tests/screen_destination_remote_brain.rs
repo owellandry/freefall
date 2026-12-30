@@ -49,14 +49,14 @@ fn a_local_yes_is_asked_again_for_a_remote_brain() {
         )
     };
     let asked = Rc::new(RefCell::new(0));
-    let here = disclosure::recipients_for(&created(), &none, "ws://127.0.0.1:8765/v1/session");
-    assert!(here.is_empty());
+    let here = disclosure::resolve(&created(), &none, "ws://127.0.0.1:8765/v1/session");
+    assert!(here.recipients().is_empty());
     gate(Some("\n"), asked.clone())
-        .check(&here, &mut |_| {}, &mut || {})
+        .check_routes(&here, Default::default(), &mut |_| {}, &mut || {})
         .unwrap();
     let asked = Rc::new(RefCell::new(0));
-    let remote = disclosure::recipients_for(&created(), &none, REMOTE_BRAIN);
-    let result = gate(None, asked.clone()).check(&remote, &mut |_| {}, &mut || {});
+    let remote = disclosure::resolve(&created(), &none, REMOTE_BRAIN);
+    let result = gate(None, asked.clone()).check_routes(&remote, Default::default(), &mut |_| {}, &mut || {});
     assert_eq!(*asked.borrow(), 1, "the earlier local yes was reused");
     assert!(result.is_err());
     let _ = std::fs::remove_dir_all(&dir);

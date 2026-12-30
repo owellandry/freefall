@@ -17,6 +17,15 @@ pub struct Frame {
 }
 
 pub trait Capture {
+    /// A compositor may reveal dimensions only after the user opens its
+    /// screen picker. Do not start a pixel stream to fill in the handshake.
+    fn deferred_display(&self) -> Option<u32> {
+        None
+    }
+    /// Invoked on the capture path, never by session.start or preflight.
+    fn prepare(&mut self) -> Result<(), String> {
+        Ok(())
+    }
     /// Re-read the display layout before bounds are used for a frame
     /// (#748). Default: no-op for backends that already read live
     /// coordinates (X11) or cannot change (portal snapshots). The session

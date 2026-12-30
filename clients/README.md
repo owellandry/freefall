@@ -194,11 +194,10 @@ clients print at the start of every run which hosted services the brain sends
 the screen, text or audio to, from its `session.created`; a job an older brain
 does not report is printed as "an unknown service". A planner or safety check
 on a server you run (Ollama, LM Studio, vLLM, Nemotron, OpenAI-compatible)
-counts as this computer only when the brain reports `screen_local` true and
-the address this shell sets, if any, is loopback; otherwise it is printed as
-"the Ollama server at <host>", or "the Ollama server set in the brain's
-config" when only the brain knows the address (an older brain, or one started
-with its own `FREEFALL_OLLAMA_BASE_URL` or `base_urls`). An Ollama cloud
+counts as this computer only when the brain reports `screen_local` true.
+The client does not guess the brain's endpoint from its own shell. Missing or
+false locality also names an unconfirmed screen or app-text destination: v1
+does not enumerate every pointer/allowed route. An Ollama cloud
 model (a tag ending in `:cloud` or `-cloud`) is printed as "Ollama's cloud
 (<model>)" whatever the address. A brain on another machine (`--brain`
 not on loopback) speaks of its own computer, so its `screen_local` is not
@@ -218,10 +217,23 @@ A real run with `--text` names those hosted services, and the brain itself
 when `--brain` is on another machine, then waits for Enter before its first
 frame (`--yes` accepts without asking; no terminal and no `--yes` sends no
 frame). What is shared and how to stop is printed after the yes. The yes is
-kept per recipient in `~/.freefall/client-consent.json`
-(`%USERPROFILE%\.freefall` on Windows), and a run that names a service not
-accepted yet asks again, as the Mac app's disclosure does. `--fake` runs send
-the fixture frame and do not ask.
+kept in `~/.freefall/client-consent.json` (under `%USERPROFILE%\.freefall`
+on Windows) only for an explicitly local full-screen route set. V2 receipts
+match role and public route identity, not a translated company label.
+Legacy receipts are not reused. Private runs, unmasked password managers, and unpinned routes (including
+hosted and unknown services) ask anew; `--yes` does not make those answers
+durable. Wayland opens its screen picker and PipeWire stream only after the
+route and consent checks. A remote brain is not supported by the CLI transport.
+
+**OpenCode is a separate, fixture-only adapter in the Freefall brain.** Select
+providers in the brain; `--brain` takes a Freefall WebSocket URL, not an
+OpenCode URL or credential. OpenRouter still works as before. OpenCode's
+provider/model is not a guarantee of where data goes. In this phase an
+OpenCode planner or safety-check branch is rejected before the desktop
+client captures pixels or sends task text, including with `--yes` or
+`--fake`. Use the brain's synthetic fixture diagnostic instead. For other
+supported providers, `--fake` uses a fixture desktop but can still send your
+task text to the configured provider.
 
 Owner proof: a launcher that starts the brain (AppRun, `freefall.cmd`, the
 Windows client's own start) gives it a fresh 32-byte token in

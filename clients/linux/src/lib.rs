@@ -408,20 +408,22 @@ mod linux {
                     _ => None,
                 };
                 // The window token is kept per --private name (`restore`).
-                let window_for = private.filter(|_| target.is_some());
-                let mut session = portal_dbus::Portal::connect()?.start(window_for, mode == Mode::Drive)?;
-                let frames = frame_source(
-                    session.fd.take().ok_or("no PipeWire remote")?,
-                    &session.stream,
-                    target.is_some(),
-                )?;
-                let session = std::rc::Rc::new(session);
-                let capture = portal_dbus::PortalCapture::new(session.clone(), frames, target)?;
-                let input: Box<dyn Input> = if mode == Mode::Drive {
-                    Box::new(portal_dbus::RemoteInput::new(session, target.is_some()))
-                } else {
-                    Box::new(input::ElementsOnly)
-                };
+                // Headless Drive has no consent flow (the shared CLI rejects
+                // it). Never start a RemoteDesktop or pixel stream for it.
+                if mode == Mode::Drive {
+                    return Err("drive mode needs the app's consent flow".into());
+                }
+                let window_for = private.filter(|_| target.is_some()).map(str::to_owned);
+                let capture = portal_dbus::DeferredCapture::new(move || {
+                    let mut session = portal_dbus::Portal::connect()?.start(window_for.as_deref(), false)?;
+                    let frames = frame_source(
+                        session.fd.take().ok_or("no PipeWire remote")?,
+                        &session.stream,
+                        target.is_some(),
+                    )?;
+                    portal_dbus::PortalCapture::new(std::rc::Rc::new(session), frames, target)
+                });
+                let input: Box<dyn Input> = Box::new(input::ElementsOnly);
                 // The stop shortcut where the compositor binds one; the stop
                 // file and SIGUSR1 everywhere (GNOME without an app id or
                 // before 48, Hyprland). With neither, acting modes are refused.

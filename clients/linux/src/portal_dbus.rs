@@ -424,6 +424,50 @@ pub trait FrameSource {
     fn wait_frame(&self, timeout: Duration) -> Result<RawFrame, String>;
 }
 
+/// The screen picker, PipeWire connection and first pixel buffer are all
+/// opened together, on the first *permitted* capture. During the handshake
+/// there is one prospective stream (display 1), but its geometry is unknown.
+pub struct DeferredCapture {
+    open: Option<Box<dyn FnOnce() -> Result<PortalCapture, String>>>,
+    ready: Option<PortalCapture>,
+}
+impl DeferredCapture {
+    pub fn new(open: impl FnOnce() -> Result<PortalCapture, String> + 'static) -> Self {
+        Self {
+            open: Some(Box::new(open)),
+            ready: None,
+        }
+    }
+}
+impl Capture for DeferredCapture {
+    fn deferred_display(&self) -> Option<u32> {
+        Some(1)
+    }
+    fn prepare(&mut self) -> Result<(), String> {
+        if self.ready.is_none() {
+            self.ready = Some(self.open.take().ok_or("screen picker did not open")?()?);
+        }
+        Ok(())
+    }
+    fn refresh(&mut self) {
+        if let Some(ready) = &mut self.ready {
+            ready.refresh();
+        }
+    }
+    fn displays(&self) -> Vec<DisplayInfo> {
+        self.ready.as_ref().map_or_else(Vec::new, Capture::displays)
+    }
+    fn display_bounds(&self, display: u32) -> Option<[f64; 4]> {
+        self.ready.as_ref()?.display_bounds(display)
+    }
+    fn windows(&self) -> Vec<WindowInfo> {
+        self.ready.as_ref().map_or_else(Vec::new, Capture::windows)
+    }
+    fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
+        self.ready.as_mut().ok_or("capture not prepared")?.grab(display, plan)
+    }
+}
+
 /// Capture over a portal stream.
 pub struct PortalCapture {
     session: Rc<PortalSession>,
@@ -732,6 +776,26 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<String, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handshake_metadata_never_opens_wayland_capture() {
+        let opened = std::rc::Rc::new(std::cell::Cell::new(0));
+        let op = opened.clone();
+        let mut c = DeferredCapture::new(move || {
+            op.set(op.get() + 1);
+            Err("synthetic screen picker refusal".into())
+        });
+        assert_eq!(c.deferred_display(), Some(1));
+        assert!(c.displays().is_empty());
+        assert!(c.windows().is_empty());
+        assert!(c.display_bounds(1).is_none());
+        c.refresh();
+        assert_eq!(opened.get(), 0);
+        assert!(c.prepare().is_err());
+        assert_eq!(opened.get(), 1);
+        assert!(c.prepare().is_err());
+        assert_eq!(opened.get(), 1, "a failed picker is not reopened");
+    }
 
     fn streams(props: HashMap<&'static str, Value<'static>>) -> Vec<Stream> {
         parse_streams(&Value::Value(Box::new(Value::from(vec![(99u32, props)]))))

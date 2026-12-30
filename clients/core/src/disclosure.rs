@@ -4,11 +4,9 @@
 //! use a company because its key is in the shell it was started from; this
 //! line is where the user sees that.
 //!
-//! Same rule as the app (`Disclosure.recipient`): offline checks, push to
-//! talk turned off and speech-to-text on this computer send nothing; a
-//! self-hosted server (Ollama, LM Studio, vLLM, Nemotron, OpenAI-compatible)
-//! is named only when its address is not loopback. Unlike the app, a vendor
-//! this list does not know is named by its own id rather than left out.
+//! A loopback hop is not evidence that OpenCode inference stays local.
+//! V1 cannot pin hosted profiles, so their acceptance lasts one run only.
+//! The caller uses one Routes value for its disclosure and consent decision.
 
 use std::net::IpAddr;
 
@@ -104,6 +102,9 @@ fn ollama_cloud(spec: &str) -> bool {
 /// `base_url`: a self-hosted vendor's address as the brain reads it (None:
 /// not known here).
 pub fn recipient(spec: &str, base_url: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    if !public_id(spec.trim()) {
+        return Some(UNKNOWN.into());
+    }
     screen_recipient(spec, base_url, Some(true))
 }
 
@@ -133,6 +134,9 @@ fn screen_recipient(
     }
     if (vendor == "jev" || vendor == "typesafe") && rest.to_ascii_lowercase().starts_with("openrouter:") {
         return Some("OpenRouter".into());
+    }
+    if vendor == "opencode" {
+        return Some(opencode_name(rest));
     }
     if let Some(label) = self_hosted(&vendor) {
         if ollama_cloud(rest) {
@@ -165,119 +169,212 @@ pub fn brain_recipient(brain_url: &str) -> Option<String> {
     (!host.is_empty() && !is_loopback(host)).then(|| format!("the brain at {host}"))
 }
 
-/// `FREEFALL_<VENDOR>_BASE_URL` from this environment: what a brain
-/// started from the same shell reads first.
-pub fn env_base_url(vendor: &str) -> Option<String> {
-    // Short lines: the public export renames the prefix, and rustfmt must lay
-    // this out the same before and after.
-    let upper = vendor.to_ascii_uppercase().replace('-', "_");
-    let name = format!("FREEFALL_{upper}_BASE_URL");
-    std::env::var(name).ok().filter(|v| !v.is_empty())
+/// A single potential destination of a role, not an assertion that the role ran.
+struct Route {
+    role: &'static str,
+    name: Option<String>,
+    /// Non-secret canonical identity, independent of the display label. V1
+    /// proves no downstream hosted profile: only positively local routes can
+    /// have a durable receipt. Unpinned routes require consent on every run.
+    local_id: Option<String>,
 }
 
-/// Who receives what: each hosted service with the brain's jobs that send
-/// to it, in the order planner, safety check, speech-to-text.
-fn recipients_with_jobs(
-    created: &SessionCreated,
-    base_url: &dyn Fn(&str) -> Option<String>,
-) -> Vec<(String, Vec<&'static str>)> {
-    // A job the brain did not report (an older brain) may leave the computer:
-    // it is named as unknown. Speech-to-text the brain keeps here is not a job.
-    let stt = if created.voice_local == Some(true) {
-        Some(None)
-    } else {
-        created.stt.as_deref().map(Some)
-    };
-    // The planner and the safety check get the screen: a server of theirs is
-    // on this computer only when the brain says so too (`screen_local`).
-    // Speech-to-text gets the voice, which `screen_local` does not cover.
-    let screen = created.screen_local;
-    let jobs = [
-        ("planner", created.provider.as_deref().map(Some), screen),
-        ("safety check", created.decider.as_deref().map(Some), screen),
-        ("speech-to-text", stt, Some(true)),
-    ];
-    let mut to: Vec<(String, Vec<&'static str>)> = Vec::new();
-    for (job, spec, screen_local) in jobs {
-        let name = match spec {
-            None => "an unknown service".to_string(),
-            Some(spec) => match spec.and_then(|s| screen_recipient(s, base_url, screen_local)) {
-                Some(name) => name,
-                None => continue,
-            },
-        };
-        match to.iter_mut().find(|(n, _)| *n == name) {
-            Some((_, js)) => js.push(job),
-            None => to.push((name, vec![job])),
+const UNKNOWN: &str = "an unknown service";
+const UNCERTAIN_SCREEN: &str = "an unconfirmed screen or app-text destination";
+pub const OPENCODE_BLOCK: &str = "OpenCode is fixture-only: no desktop capture or task was started. Select a supported planner and safety check in the Freefall brain; a local OpenCode bridge does not verify its model service or isolation.";
+
+/// Allow safe public catalog IDs for display and receipts only; never echo an
+/// endpoint, credentials, control characters, query string or arbitrary spec.
+fn public_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 256
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-/:".contains(&b))
+        && s.split('/')
+            .all(|segment| !segment.is_empty() && segment != "." && segment != "..")
+}
+
+fn opencode_name(rest: &str) -> String {
+    match rest.split_once('/') {
+        Some((p, m)) if rest.len() + "opencode:".len() <= 256 && public_id(rest) && !p.contains(':') => {
+            format!("OpenCode via {p}/{m} (configured model service; destination unverified)")
         }
+        _ => "OpenCode (unverified model route)".into(),
     }
-    to
 }
 
-/// The hosted services the brain sends to, as the consent step names them.
-/// Empty when everything stays on this computer.
-pub fn recipients(created: &SessionCreated, base_url: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
-    recipients_with_jobs(created, base_url)
-        .into_iter()
-        .map(|(name, _)| name)
-        .collect()
+/// One immutable description is used to print the disclosure, decide whether
+/// capture is permitted, ask consent and derive its receipt.
+pub struct Routes {
+    routes: Vec<Route>,
+    brain: Option<String>,
+    uncertainty: bool,
+    block: Option<&'static str>,
 }
-
-/// One line for the start of a run: who receives what.
-pub fn line(created: &SessionCreated, base_url: &dyn Fn(&str) -> Option<String>) -> String {
-    let to = recipients_with_jobs(created, base_url);
-    if to.is_empty() {
-        return "hosted services: none, the brain's planner, safety check and speech-to-text stay on this computer"
-            .into();
+impl Routes {
+    pub fn task_allowed(&self) -> Result<(), &'static str> {
+        self.block.map_or(Ok(()), Err)
     }
-    format!(
-        "hosted services the brain sends screen, text or audio to: {}",
-        with_jobs(&to)
-    )
-}
 
-fn with_jobs(to: &[(String, Vec<&'static str>)]) -> String {
-    let parts: Vec<String> = to.iter().map(|(n, js)| format!("{n} ({})", js.join(", "))).collect();
-    parts.join("; ")
-}
-
-/// `created` as this client may read it: a brain on another machine speaks
-/// of its own computer, so its `screen_local` never means this one (the Mac
-/// app does the same, AppState `brainReportsScreenLocal`).
-fn as_seen_from_here(created: &SessionCreated, brain_url: &str) -> SessionCreated {
-    let mut c = created.clone();
-    if brain_recipient(brain_url).is_some() {
-        c.screen_local = Some(false);
+    pub fn receipt(&self, session_only: bool) -> Option<Vec<String>> {
+        if session_only || self.uncertainty || self.brain.is_some() || self.block.is_some() {
+            return None;
+        }
+        self.routes
+            .iter()
+            .map(|r| Some(format!("full/{}/{}", r.role, r.local_id.as_ref()?)))
+            .collect()
     }
-    c
+
+    // Do not coalesce branches/roles just because the vendor displays as
+    // the same company. "Done" and "other" are possible, not simultaneous.
+    fn named(&self) -> Vec<String> {
+        self.routes
+            .iter()
+            .filter_map(|r| Some(format!("{} ({})", r.name.as_ref()?, r.role)))
+            .collect()
+    }
+
+    pub fn recipients(&self) -> Vec<String> {
+        let mut names = self.named();
+        if self.uncertainty {
+            names.push(UNCERTAIN_SCREEN.into());
+        }
+        names.extend(self.brain.clone());
+        names
+    }
+
+    pub fn line(&self) -> String {
+        let names = self.named().join("; ");
+        let mut line = match &self.brain {
+            Some(brain) => {
+                let hosted = if names.is_empty() {
+                    "it names no hosted service".into()
+                } else {
+                    format!("hosted services it sends them on to: {names}")
+                };
+                format!("screen, text and audio go to {brain}, not this computer; {hosted}")
+            }
+            None if !names.is_empty() => format!("hosted services the brain sends screen, text or audio to: {names}"),
+            None if self.uncertainty => "screen destination unconfirmed".into(),
+            None => "hosted services: none, the brain's planner, safety check and speech-to-text stay on this computer"
+                .into(),
+        };
+        if self.uncertainty {
+            line.push_str("; the brain cannot confirm that screen and app text stay on this computer");
+        }
+        line
+    }
+
+    fn leaf(&mut self, role: &'static str, spec: &str, base: &dyn Fn(&str) -> Option<String>, local: Option<bool>) {
+        let mut leaf = spec.trim();
+        if let Some((vendor, tail)) = leaf.split_once(':')
+            && vendor.trim().eq_ignore_ascii_case("structured")
+        {
+            leaf = tail.trim();
+        }
+        let (vendor, rest) = leaf.split_once(':').unwrap_or((leaf, ""));
+        let vendor = vendor.trim().to_ascii_lowercase();
+        let route = if vendor == "opencode" {
+            self.block = Some(OPENCODE_BLOCK);
+            Route {
+                role,
+                name: Some(opencode_name(rest)),
+                local_id: None,
+            }
+        } else if matches!(vendor.as_str(), "structured" | "split") || leaf.contains('|') {
+            self.invalid(role);
+            return;
+        } else if leaf.is_empty() || !public_id(leaf) {
+            Route {
+                role,
+                name: Some(UNKNOWN.into()),
+                local_id: None,
+            }
+        } else {
+            let name = screen_recipient(leaf, base, local);
+            let local_id = name.is_none().then(|| format!("{vendor}:{rest}"));
+            Route { role, name, local_id }
+        };
+        self.routes.push(route);
+    }
+
+    fn invalid(&mut self, role: &'static str) {
+        self.block = Some(
+            "No desktop capture or task was started: invalid or unsupported compound model route. Check the planner and safety check in the Freefall brain.",
+        );
+        self.routes.push(Route {
+            role,
+            name: Some(UNKNOWN.into()),
+            local_id: None,
+        });
+    }
 }
 
-/// [`recipients`] for a run against the brain at `brain_url`: a brain on
-/// another machine is named itself, and its servers are never this computer.
-pub fn recipients_for(
-    created: &SessionCreated,
-    base_url: &dyn Fn(&str) -> Option<String>,
-    brain_url: &str,
-) -> Vec<String> {
-    let mut to = recipients(&as_seen_from_here(created, brain_url), base_url);
-    to.extend(brain_recipient(brain_url));
-    to
-}
-
-/// [`line`] for a run against the brain at `brain_url`. A brain on another
-/// machine gets every frame first, so the line names it and never says the
-/// screen stays on this computer.
-pub fn line_for(created: &SessionCreated, base_url: &dyn Fn(&str) -> Option<String>, brain_url: &str) -> String {
-    let Some(brain) = brain_recipient(brain_url) else {
-        return line(created, base_url);
-    };
-    let to = recipients_with_jobs(&as_seen_from_here(created, brain_url), base_url);
-    let on = if to.is_empty() {
-        "it names no hosted service".to_string()
+pub fn resolve(created: &SessionCreated, base: &dyn Fn(&str) -> Option<String>, brain_url: &str) -> Routes {
+    let brain = brain_recipient(brain_url);
+    let local = if brain.is_some() {
+        Some(false)
     } else {
-        format!("hosted services it sends them on to: {}", with_jobs(&to))
+        created.screen_local
     };
-    format!("screen, text and audio go to {brain}, not this computer; {on}")
+    let mut result = Routes {
+        routes: vec![],
+        brain,
+        uncertainty: created.screen_local != Some(true),
+        block: None,
+    };
+    result.leaf("planner", created.provider.as_deref().unwrap_or(""), base, local);
+    let decider = created.decider.as_deref().unwrap_or("").trim();
+    if let Some((_, tail)) = decider
+        .split_once(':')
+        .filter(|(v, _)| v.trim().eq_ignore_ascii_case("split"))
+    {
+        if let Some((done, other)) = tail.split_once('|')
+            && !done.trim().is_empty()
+            && !other.trim().is_empty()
+            && !other.contains('|')
+        {
+            result.leaf("safety check: done", done, base, local);
+            result.leaf("safety check: other", other, base, local);
+        } else {
+            result.invalid("safety check");
+        }
+    } else {
+        result.leaf("safety check", decider, base, local);
+    }
+    if created.voice_local == Some(true) {
+        // A contradictory OpenCode STT spec is not a verified route either.
+        let stt = created.stt.as_deref().unwrap_or("").trim();
+        if stt.to_ascii_lowercase().contains("opencode:") || stt.eq_ignore_ascii_case("opencode") {
+            result.block = Some(OPENCODE_BLOCK);
+        }
+        result.routes.push(Route {
+            role: "speech-to-text",
+            name: None,
+            local_id: Some("brain-reports-local".into()),
+        });
+    } else {
+        result.leaf(
+            "speech-to-text",
+            created.stt.as_deref().unwrap_or(""),
+            base,
+            created.voice_local,
+        );
+    }
+    result
+}
+
+pub fn recipients(created: &SessionCreated, base: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
+    recipients_for(created, base, crate::protocol::DEFAULT_BRAIN_URL)
+}
+pub fn recipients_for(created: &SessionCreated, base: &dyn Fn(&str) -> Option<String>, brain_url: &str) -> Vec<String> {
+    resolve(created, base, brain_url).recipients()
+}
+pub fn line(created: &SessionCreated, base: &dyn Fn(&str) -> Option<String>) -> String {
+    line_for(created, base, crate::protocol::DEFAULT_BRAIN_URL)
+}
+pub fn line_for(created: &SessionCreated, base: &dyn Fn(&str) -> Option<String>, brain_url: &str) -> String {
+    resolve(created, base, brain_url).line()
 }
 
 #[cfg(test)]
@@ -315,7 +412,7 @@ mod tests {
         assert_eq!(
             line(&c, &none),
             "hosted services the brain sends screen, text or audio to: Anthropic (planner); \
-             OpenAI (safety check, speech-to-text)"
+             OpenAI (safety check); OpenAI (speech-to-text)"
         );
     }
 
@@ -327,7 +424,14 @@ mod tests {
             "openai:gpt-4o-mini-transcribe",
             false,
         );
-        assert_eq!(recipients(&c, &none), ["Anthropic", "OpenAI"]);
+        assert_eq!(
+            recipients(&c, &none),
+            [
+                "Anthropic (planner)",
+                "OpenAI (safety check)",
+                "OpenAI (speech-to-text)"
+            ]
+        );
         let local = created("ollama:qwen2.5vl:7b", "local", "off", false);
         assert!(recipients(&local, &none).is_empty());
     }
@@ -342,7 +446,7 @@ mod tests {
         assert_eq!(
             line(&old, &none),
             "hosted services the brain sends screen, text or audio to: \
-             the Ollama server set in the brain's config (planner); an unknown service (speech-to-text)"
+             the Ollama server set in the brain's config (planner); an unknown service (speech-to-text); the brain cannot confirm that screen and app text stay on this computer"
         );
         old.voice_local = Some(true);
         old.screen_local = Some(true);
@@ -425,20 +529,29 @@ mod tests {
         assert_eq!(
             line(&c, &none),
             "hosted services the brain sends screen, text or audio to: \
-             the Ollama server set in the brain's config (planner)"
+             the Ollama server set in the brain's config (planner); the brain cannot confirm that screen and app text stay on this computer"
         );
         // This shell sets a loopback address, the brain reads another one.
         let lo = |_: &str| Some("http://127.0.0.1:11434".to_string());
-        assert_eq!(recipients(&c, &lo), ["the Ollama server set in the brain's config"]);
+        assert_eq!(
+            recipients(&c, &lo),
+            [
+                "the Ollama server set in the brain's config (planner)",
+                UNCERTAIN_SCREEN
+            ]
+        );
         // Known here: named by its host.
         let remote = |_: &str| Some("https://ollama.example.com".to_string());
-        assert_eq!(recipients(&c, &remote), ["the Ollama server at ollama.example.com"]);
+        assert_eq!(
+            recipients(&c, &remote),
+            ["the Ollama server at ollama.example.com (planner)", UNCERTAIN_SCREEN]
+        );
         // A garbled address names no host, and is still not this computer.
         let garbled = |_: &str| Some("https://".to_string());
         c.screen_local = Some(true);
         assert_eq!(
             recipients(&c, &garbled),
-            ["the Ollama server set in the brain's config"]
+            ["the Ollama server set in the brain's config (planner)"]
         );
     }
 
@@ -452,7 +565,7 @@ mod tests {
             line(&c, &none),
             "hosted services the brain sends screen, text or audio to: \
              the Ollama server set in the brain's config (planner); \
-             the vLLM server set in the brain's config (safety check)"
+             the vLLM server set in the brain's config (safety check); the brain cannot confirm that screen and app text stay on this computer"
         );
     }
 
@@ -461,7 +574,7 @@ mod tests {
         let lo = |_: &str| Some("http://127.0.0.1:11434".to_string());
         // Even a brain that says the screen stays (an older or wrong one).
         let c = created("ollama:gemma4:cloud", "local", "off", false);
-        assert_eq!(recipients(&c, &lo), ["Ollama's cloud (gemma4:cloud)"]);
+        assert_eq!(recipients(&c, &lo), ["Ollama's cloud (gemma4:cloud) (planner)"]);
         assert_ne!(line(&c, &lo), LOCAL_LINE);
         for spec in [
             "ollama:qwen3-vl:235b-cloud",
@@ -492,7 +605,10 @@ mod tests {
             assert_eq!(c.screen_local, None, "{extra}");
             assert_eq!(
                 recipients(&c, &none),
-                ["the Ollama server set in the brain's config"],
+                [
+                    "the Ollama server set in the brain's config (planner)",
+                    UNCERTAIN_SCREEN
+                ],
                 "{extra}"
             );
         }
@@ -530,7 +646,7 @@ mod tests {
         assert_eq!(
             recipients_for(&c, &none, remote),
             [
-                "the Ollama server set in the brain's config",
+                "the Ollama server set in the brain's config (planner)",
                 "the brain at gpu-box.lan"
             ]
         );

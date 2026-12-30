@@ -110,12 +110,22 @@ fn a_local_yes_is_asked_again_for_a_remote_destination() {
     let local = created("ollama:qwen2.5vl:7b", "local", r#","screen_local":true"#);
     let asked = Rc::new(RefCell::new(0));
     gate(Some("\n"), asked.clone())
-        .check(&disclosure::recipients(&local, &none), &mut |_| {}, &mut || {})
+        .check_routes(
+            &disclosure::resolve(&local, &none, "ws://localhost"),
+            Default::default(),
+            &mut |_| {},
+            &mut || {},
+        )
         .unwrap();
     assert_eq!(*asked.borrow(), 1);
     let remote = created("ollama:qwen2.5vl:7b", "local", r#","screen_local":false"#);
     let asked = Rc::new(RefCell::new(0));
-    let result = gate(None, asked.clone()).check(&disclosure::recipients(&remote, &none), &mut |_| {}, &mut || {});
+    let result = gate(None, asked.clone()).check_routes(
+        &disclosure::resolve(&remote, &none, "ws://localhost"),
+        Default::default(),
+        &mut |_| {},
+        &mut || {},
+    );
     assert_eq!(*asked.borrow(), 1, "the earlier local yes was reused");
     assert!(result.is_err(), "no answer: no frame");
     let _ = std::fs::remove_dir_all(&dir);
