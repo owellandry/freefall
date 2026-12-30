@@ -79,3 +79,11 @@ Live Go through an explicit environment HTTPS test transport: three randomized v
 Install python-xlib and use an empty isolated 24-bit Xorg display with XTEST and no personal applications. With DISPLAY and XAUTHORITY set, run `freefall opencode --send-to go --x11-test`. This sends one test window JPEG and the planner context to Go and injects one left click on the disposable display. It moves the pointer. Do not use a shared display. For offline regression use `FREEFALL_TEST_X11=1 pytest tests/test_opencode_x11.py` separately from other live tests.
 
 DeepSeek V4.1 Flash 1214 via Go, explicit environment HTTPS transport, Xorg dummy driver with authenticated TCP in an isolated environment: three randomized targets hit, paired XTEST events and green pixel verified. The dedicated X11 regression passed separately, as did the other 167 tests. No general Drive qualification, user desktop, native Windows/macOS or OpenCode Server live operation.
+
+## Windows keyboard and window focus qualification
+
+On an isolated interactive Windows desktop with Python 3.12, Tk and Freefall installed, set OPENCODE_GO_API_KEY privately and run `freefall opencode --send-to go --windows-test`. This uses seven billed requests by default with DeepSeek V4.1 Flash. Keep the desktop clear, do not use the mouse or keyboard during the run, and use Esc in the test windows to stop. The test constructs the two forms locally and sends synthetic renderings based on verified widget state. Never sends a desktop screenshot.
+
+The Windows backend injects clicks, Unicode text and Tab. Before each operation the harness checks the expected command and local gate. It verifies field values and keyboard focus after each step. The final focus must be back in the first window. The normal desktop, other applications and MCP remain unqualified. This does not change the default planner for unrelated tasks.
+
+Live Go on Linux completed seven actions with synthetic images and an in-memory executor. The replay test uses the resulting commands. Run `FREEFALL_WINDOWS_INPUT_TEST=1` in the environment of a dedicated Windows runner with `python -m pytest tests/test_opencode_windows.py` to verify SendInput offline. Do not run alongside other live input tests. The six targeted Linux modules reported 173 passed, one platform skip and one warning.

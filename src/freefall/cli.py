@@ -967,6 +967,19 @@ def cmd_opencode(args) -> int:
     from .providers.base import ProviderError
     from .providers.opencode_text import MAX_PROMPT, ask
 
+    if args.windows_test:
+        from .opencode_windows import windows_test
+        from .providers.opencode_vision import GoPlanner
+        from .safety.acting import AgentActing, LockUnavailable
+
+        try:
+            passed = asyncio.run(windows_test(GoPlanner(args.model, args.send_to)))
+        except (ProviderError, ConfigError, OSError, AgentActing, LockUnavailable) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        print("Windows input verified." if passed else "Windows input test stopped.")
+        return 0 if passed else 1
+
     if args.x11_test:
         from .opencode_x11 import evaluate_x11
         from .providers.opencode_vision import GoPlanner
@@ -1967,13 +1980,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     from .providers.opencode_text import DEFAULT_GO
 
-    oc = sub.add_parser("opencode", help="send one coding question from stdin, without desktop access")
+    oc = sub.add_parser("opencode", help="ask a coding question or explicitly test desktop input")
     oc.add_argument(
         "--model", default=DEFAULT_GO, help="opencode:<provider>/<id> or opencode-go:<id> (default: %(default)s)"
     )
     oc.add_argument("--send-to", required=True, help="go or exact server HTTPS origin. May use cloud quota")
     oc.add_argument("--config", help="Freefall config file for OpenCode Server")
     modes = oc.add_mutually_exclusive_group()
+    modes.add_argument(
+        "--windows-test",
+        action="store_true",
+        help="use Go and SendInput on two test windows on a dedicated Windows desktop (Esc stops)",
+    )
     modes.add_argument(
         "--x11-test", action="store_true", help="send a test window to Go and click it on a dedicated empty X11 display"
     )
