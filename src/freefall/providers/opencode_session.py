@@ -1,0 +1,200 @@
+"""Concrete V2 session wire client. Only a synthetic transport can construct it.
+
+Do not substitute a real transport here: a version string, model listing,
+"deny" permissions and even a successful fixture cannot attest OS isolation.
+The API accepts an image and user text, NOT arbitrary system/history roles or
+a max-output-token constraint. Neither path is a Freefall Drive provider.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import uuid
+from collections.abc import Sequence
+from contextlib import asynccontextmanager
+from typing import Any
+
+import httpx
+
+from ..catalog import CatalogError
+from ..config import ConfigError, parse_opencode_spec
+from .base import StreamTiming
+from .opencode import BLOCKED, _models, validate_info
+from .opencode_events import MAX_FRAME, Turn, events, invalid
+
+
+@asynccontextmanager
+async def _bounded_turn():
+    try:
+        async with asyncio.timeout(8):
+            yield
+    except (httpx.HTTPError, TimeoutError, UnicodeError, RecursionError):
+        raise invalid() from None
+
+
+class FixtureSession:
+    supports_ax_history = False
+
+    def __init__(self, spec: str, transport: httpx.MockTransport):
+        if type(transport) is not httpx.MockTransport:
+            raise ConfigError(BLOCKED)
+        provider, model = parse_opencode_spec(spec)
+        self.model = {"providerID": provider, "id": model}
+        self.transport = transport
+        self.timing = StreamTiming()
+
+    async def _json(self, client, method, path, body=None, status=200) -> Any:
+        client.cookies.clear()
+        async with client.stream(method, path, json=body) as resp:
+            if resp.status_code != status or resp.headers.get("content-encoding", "identity") != "identity":
+                raise invalid()
+            buf = bytearray()
+            async for chunk in resp.aiter_bytes():
+                if len(buf) + len(chunk) > MAX_FRAME:
+                    raise invalid()
+                buf.extend(chunk)
+            if status == 204:
+                return None
+            try:
+                data = json.loads(buf)
+            except (ValueError, RecursionError):
+                raise invalid() from None
+            if not isinstance(data, dict):
+                raise invalid()
+            return data
+
+    @asynccontextmanager
+    async def _session(self):
+        async with httpx.AsyncClient(
+            base_url="http://127.0.0.1:4096",
+            transport=self.transport,
+            trust_env=False,
+            follow_redirects=False,
+            timeout=3,
+            headers={"accept-encoding": "identity"},
+        ) as client:
+            try:
+                validate_info(await self._json(client, "GET", "/api/info"))
+                rows = _models(await self._json(client, "GET", "/api/model"))
+            except CatalogError:
+                raise invalid() from None
+            ident = self.model["providerID"] + "/" + self.model["id"]
+            if not any(m.id == ident and m.vision for m in rows):
+                raise ConfigError("OpenCode: the exact enabled visual chat model was not found")
+            sid = "ses_" + uuid.uuid4().hex
+            body = {
+                "id": sid,
+                "title": "Freefall fixture",
+                "agent": "freefall-planner",
+                "model": self.model,
+                "permissions": [{"action": "*", "resource": "*", "effect": "deny"}],
+            }
+            rec = (await self._json(client, "POST", "/api/session", body)).get("data")
+            if (
+                not isinstance(rec, dict)
+                or rec.get("id") != sid
+                or rec.get("model") != self.model
+                or rec.get("agent") != body["agent"]
+                or rec.get("parentID") is not None
+                or rec.get("permissions") != body["permissions"]
+            ):
+                raise invalid()  # never interrupt/delete a mismatched or borrowed session
+            path = "/api/session/" + sid
+            try:
+                yield client, path, sid
+            except BaseException:
+                # Bounded best effort. Never mask cancellation, re-POST or follow a foreign id.
+                try:
+                    async with asyncio.timeout(1):
+                        await self._json(client, "POST", path + "/interrupt?resume=false")
+                except Exception:
+                    pass
+                try:
+                    async with asyncio.timeout(1):
+                        await self._json(client, "DELETE", path, status=204)
+                except Exception:
+                    pass
+                raise
+            else:
+                async with asyncio.timeout(1):
+                    await self._json(client, "DELETE", path, status=204)
+
+    @staticmethod
+    def _files(images: bytes | Sequence[bytes]):
+        frames = (images,) if isinstance(images, bytes) else images
+        if not isinstance(frames, (tuple, list)) or not 1 <= len(frames) <= 2:
+            raise ConfigError("OpenCode fixture needs one or two in-memory JPEGs")
+        files = []
+        for index, jpeg in enumerate(frames, 1):
+            if (
+                not isinstance(jpeg, bytes)
+                or not 4 < len(jpeg) <= 512 * 1024
+                or not jpeg.startswith(b"\xff\xd8")
+                or not jpeg.endswith(b"\xff\xd9")
+            ):
+                raise ConfigError("OpenCode fixture needs bounded JPEGs")
+            files.append(
+                {
+                    "name": f"fixture-{index}.jpg",
+                    "uri": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii"),
+                }
+            )
+        return files
+
+    async def generate(self, jpeg: bytes | Sequence[bytes]) -> str:
+        attachment = self._files(jpeg)
+        async with _bounded_turn(), self._session() as (client, path, _):
+            result = await self._json(
+                client,
+                "POST",
+                path + "/generate",
+                {"prompt": "Name the marker colors in input image order.", "files": attachment},
+            )
+            data = result.get("data")
+            if not isinstance(data, dict) or not isinstance(data.get("text"), str) or not data["text"].strip():
+                raise invalid()
+            return data["text"]
+
+    async def stream(self, jpeg: bytes | Sequence[bytes]):
+        """One POST; no implicit retry, resume or duplicate terminal snapshot emission."""
+        attachment = self._files(jpeg)
+        self.timing = StreamTiming()
+        async with _bounded_turn(), self._session() as (client, path, sid):
+            async with client.stream("GET", "/api/event", headers={"accept": "text/event-stream"}) as resp:
+                reader = events(resp)
+                try:
+                    first = await anext(reader, None)
+                    if not first or first["type"] != "server.connected":
+                        raise invalid()
+                    self.timing.mark_headers()
+                    mid = "msg_" + uuid.uuid4().hex
+                    queued = (
+                        await self._json(
+                            client,
+                            "POST",
+                            path + "/prompt",
+                            {
+                                "id": mid,
+                                "text": "Name the synthetic marker colors in input image order. Reply only with text.",
+                                "files": attachment,
+                            },
+                        )
+                    ).get("data")
+                    if not isinstance(queued, dict) or (
+                        queued.get("id"),
+                        queued.get("sessionID"),
+                        queued.get("type"),
+                    ) != (mid, sid, "user"):
+                        raise invalid()
+                    turn = Turn(sid, self.model, self.timing)
+                    async for event in reader:
+                        delta = turn.accept(event)
+                        if delta is not None:
+                            yield delta
+                        if turn.phase == "succeeded":
+                            return
+                    raise invalid()  # disconnection without terminal confirmation
+                finally:
+                    await reader.aclose()

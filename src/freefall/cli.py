@@ -131,6 +131,7 @@ def _key_vendor(spec: str) -> str | None:
         "lmstudio",
         "vllm",
         "openai-compatible",
+        "opencode",  # upstream credentials never belong to Freefall
         "whisper-local",
         "chatgpt",
         "codex",
@@ -962,6 +963,18 @@ def _port_open(host: str, port: int) -> bool:
 
 
 def cmd_doctor(args) -> int:
+    if (spec := getattr(args, "opencode_fixture", None)) is not None:
+        # Deliberately before config, hardware, permissions, accounts and ping.
+        from .providers.opencode_fixture import run_fixture
+        from .providers.base import ProviderError
+
+        try:
+            asyncio.run(run_fixture(spec))
+        except (ValueError, ProviderError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        print("OpenCode 2.7.0 offline contract fixture passed. No inference, capture or desktop control.")
+        return 0
     cfg = _config_from_args(args)
     print(f"freefall {__version__} doctor\n")
     print_report(f"Permissions of {_host_app()}, the app that runs this terminal (only for freefall run here):")
@@ -1812,7 +1825,9 @@ def cmd_models(args) -> int:
         mark = "  tested with Freefall" if m.tested else ""
         caps = ",".join(c for c, on in (("images", m.vision), ("tools", m.tools)) if on) or "-"
         print(f"  {cat.vendor}:{m.id:<48} {caps:<13}{mark}")
-    if not args.vision or not args.tools:
+    if cat.vendor == "opencode":
+        print("OpenCode metadata only. Image support does not qualify Drive; OpenCode tools are never enabled.")
+    elif not args.vision or not args.tools:
         print(f"Freefall needs both: freefall models --provider {cat.vendor} --vision --tools")
     return 0
 
@@ -1905,14 +1920,17 @@ def build_parser() -> argparse.ArgumentParser:
     d = sub.add_parser("doctor", help="check permissions, keys and providers")
     common(d)
     d.add_argument("--ping", action="store_true", help="send a tiny request to each provider with a key")
+    d.add_argument(
+        "--opencode-fixture", metavar="SPEC", help="offline OpenCode V2 contract check with synthetic media only"
+    )
     d.add_argument("--ping-spec", action="append", help="provider spec to ping (repeatable)")
     d.add_argument("--stt", help="check this speech-to-text spec instead of the configured one (e.g. whisper-local)")
     d.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
     d.set_defaults(func=cmd_doctor)
 
-    m = sub.add_parser("models", help="list a provider's public models (OpenRouter, Vercel AI Gateway); no key is sent")
+    m = sub.add_parser("models", help="list public gateway models or a dedicated OpenCode server's metadata")
     m.add_argument("--config", help="TOML config path")
-    m.add_argument("--provider", dest="catalog_vendor", required=True, choices=["openrouter", "vercel"])
+    m.add_argument("--provider", dest="catalog_vendor", required=True, choices=["openrouter", "vercel", "opencode"])
     m.add_argument("--vision", action="store_true", help="only models that take images")
     m.add_argument("--tools", action="store_true", help="only models that call tools")
     m.add_argument("--json", action="store_true", help="machine-readable output (for the app's model picker)")
@@ -1967,7 +1985,7 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument(
         "--app-provider",
         metavar="SPEC",
-        help="the app's model choice: used unless the config file or the environment sets provider",
+        help="use the app's choice across services; on the same service keep the explicit config/environment model. --provider overrides both",
     )
     serve.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")

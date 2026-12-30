@@ -6,7 +6,7 @@ import importlib
 import inspect
 from typing import Any
 
-from ..config import Config, ConfigError, split_spec
+from ..config import Config, ConfigError, parse_opencode_spec, split_spec
 from .base import Frame, Message, Provider, ProviderError, StreamTiming, ToolSpec
 
 __all__ = ["get_provider", "VENDORS", "Provider", "Message", "Frame", "ToolSpec", "StreamTiming", "ProviderError"]
@@ -24,6 +24,7 @@ VENDORS: dict[str, str] = {
     "gemini-live": "gemini_live",
     "gemini-computer-use": "gemini_computer_use",
     "openrouter": "openrouter",
+    "opencode": "opencode",
     "deepseek": "deepseek",
     "vercel": "vercel",
     "openai-compatible": "openai_compatible",
@@ -58,6 +59,11 @@ def spec_problem(spec: str) -> str | None:
     """Why a provider spec can never make a provider (an unknown vendor, a
     vendor without a model), or None. Builds nothing and needs no key."""
     vendor, model = split_spec(spec)
+    if vendor == "opencode":
+        try:
+            parse_opencode_spec(spec)
+        except ConfigError as exc:
+            return str(exc)
     if VENDORS.get(vendor) is None:
         return f"unknown provider vendor {vendor!r}; known: {', '.join(sorted(VENDORS))}"
     if not model and vendor not in ("fake", "chatgpt", "codex"):  # chatgpt: = Codex's default model

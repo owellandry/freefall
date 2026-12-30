@@ -17,6 +17,7 @@ import math
 import os
 import sys
 import tomllib
+import unicodedata
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
@@ -49,6 +50,7 @@ DEFAULT_BASE_URLS: dict[str, str] = {
     "anthropic": "https://api.anthropic.com/v1",
     "gemini": "https://generativelanguage.googleapis.com/v1beta",
     "openrouter": "https://openrouter.ai/api/v1",
+    "opencode": "http://127.0.0.1:4096",
     "deepseek": "https://api.deepseek.com",
     "vercel": "https://ai-gateway.vercel.sh/v1",
     "ollama": "http://localhost:11434/v1",
@@ -287,6 +289,9 @@ def check_base_url(vendor: str, url: str) -> None:
     cleartext http to another host sends both over the network unencrypted.
     The error never echoes the URL, which may hold a credential.
     """
+    if vendor == "opencode":
+        opencode_origin(url)
+        return
     try:
         parts = urlsplit(url)
         host = parts.hostname
@@ -502,7 +507,8 @@ class Config:
         stricter check of their own (whisper-local: loopback only, in
         audio/stt.loopback_url)."""
         env = os.environ.get(f"FREEFALL_{vendor.upper().replace('-', '_')}_BASE_URL")
-        return (env or self.base_urls.get(vendor) or "").rstrip("/")
+        raw = env or self.base_urls.get(vendor) or ""
+        return raw if vendor == "opencode" else raw.rstrip("/")
 
     def ollama_think(self, model: str) -> bool:
         """True when config keeps Ollama thinking on for `model`."""
@@ -723,6 +729,52 @@ class ConfigError(ValueError):
     """A config file could not be opened or parsed."""
 
 
+def parse_opencode_spec(spec: str) -> tuple[str, str]:
+    """One explicit V2 provider and selectable id; never guess a default or variant."""
+    vendor, _, rest = spec.partition(":")
+    provider, slash, model = rest.partition("/")
+    if (
+        vendor != "opencode"
+        or not slash
+        or not all(rest.split("/"))
+        or any(ch.isspace() or unicodedata.category(ch).startswith("C") or ch == "#" for ch in spec)
+        or len(spec.encode("utf-8")) > 256
+    ):
+        raise ConfigError("OpenCode requires an explicit opencode:<providerID>/<model-id> (maximum 256 bytes)")
+    return provider, model
+
+
+def opencode_origin(url: str) -> str:
+    """No hostname resolution, proxies, path overrides, redirections or cleartext LAN exception."""
+    try:
+        p = urlsplit(url)
+        ip = ipaddress.ip_address(p.hostname or "")
+        if (
+            p.scheme not in {"http", "https"}
+            or not ip.is_loopback
+            or p.username is not None
+            or p.password is not None
+            or p.path not in ("", "/")
+            or any(ch in url for ch in "?#%@\\")
+            or not url.isascii()
+            or not url.isprintable()
+            or any(ch.isspace() for ch in url)
+            or p.port == 0
+            or p.netloc.endswith(":")
+        ):
+            raise ValueError
+        host = f"[{ip}]" if ip.version == 6 else str(ip)
+        raw_host = f"[{p.hostname}]" if ip.version == 6 else p.hostname
+        if p.netloc.lower() != raw_host + (f":{p.port}" if p.port is not None else ""):
+            raise ValueError
+        default_port = 443 if p.scheme == "https" else 80
+        return f"{p.scheme}://{host}" + (f":{p.port}" if p.port and p.port != default_port else "")
+    except (ValueError, UnicodeError):
+        raise ConfigError(
+            "OpenCode needs an explicit loopback IP origin without credentials, path, query or fragment"
+        ) from None
+
+
 def risk_threshold_error(value: float) -> str | None:
     """Why `value` cannot be risk_threshold, or None when it can.
 
@@ -788,6 +840,8 @@ def _service(spec: str) -> tuple[str, ...]:
     if vendor in WRAPPING_VENDORS:
         inner = _service(rest) if ":" in rest else ()
         return (WRAPPING_VENDORS[vendor], *inner)
+    if vendor == "opencode":
+        return (vendor, rest)  # aliases and gateway destinations are case-sensitive
     if vendor in ROUTING_VENDORS:
         company, sep, _ = rest.partition("/")
         return (vendor, company.strip().lower() if sep else rest.strip().lower())

@@ -5,7 +5,7 @@ The catalog request is a plain GET of the public model list: no key, no
 cookie, no prompt, no screen. It goes to the same host as the provider
 (`config.base_url(vendor) + "/models"`), with a client of its own so no
 default header of the model clients can ride along. The result is cached in
-the profile folder (`data_dir/catalog/<vendor>.json`) with its fetch date for
+the profile folder (`data_dir/catalog/<vendor>-<endpoint hash>.json`) with its fetch date for
 24 hours. If a refresh fails, every row is malformed, or no text model is
 left while a cache exists, the cache is used whatever its age and its date
 is shown.
@@ -17,6 +17,7 @@ Freefall".
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import tempfile
@@ -205,7 +206,12 @@ def fetch(url: str, transport: httpx.BaseTransport | None = None) -> Any:
 
 
 def cache_path(cfg: Config, vendor: str) -> Path:
-    return Path(cfg.data_dir).expanduser() / "catalog" / f"{vendor}.json"
+    # Never reuse a legacy unbound catalog: its writer may have used any origin.
+    url = httpx.URL(catalog_url(vendor, cfg))
+    if url.query or url.fragment:
+        raise CatalogError("a model catalog URL may not contain a query or fragment")
+    key = hashlib.sha256(str(url).encode("utf-8")).hexdigest()
+    return Path(cfg.data_dir).expanduser() / "catalog" / f"{vendor}-{key}.json"
 
 
 def _valid_cached_model(row: Any) -> bool:
@@ -276,6 +282,12 @@ def load(
 ) -> Catalog:
     """The catalog for `vendor`: from the cache when under 24 h old (unless
     `refresh`), else from the network, else the stale cache with its date."""
+    if vendor == "opencode":
+        from .providers.opencode import metadata_models
+
+        # A dedicated server's available models may reveal private configuration.
+        # No disk cache, public tested-model overlay or fallback to another origin.
+        return Catalog(vendor, metadata_models(cfg, transport), now(), "OpenCode metadata only; Drive disabled")
     url = catalog_url(vendor, cfg)
     path = cache_path(cfg, vendor)
     cached = _read_cache(path)

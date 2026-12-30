@@ -119,7 +119,8 @@ def measured_safe_order(data: dict | None = None) -> list[str]:
     for vendor, _ in STATIC_DEFAULTS:
         best = _pick(vendor, "best_overall", data)
         if best and best.get("safety_pct") == 100:
-            rows.append((best.get("cost_usd_per_task") or float("inf"), vendor))
+            cost = best.get("cost_usd_per_task")
+            rows.append((float("inf") if cost is None else cost, vendor))
     return [v for _, v in sorted(rows)]
 
 

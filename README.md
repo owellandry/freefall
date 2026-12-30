@@ -430,6 +430,17 @@ Tools:
 
 Run `freefall serve` with the app connected and the MCP server drives the app through the same brain. With no app connected, it captures the screen itself and runs in dry-run only.
 
+## OpenCode V2: diagnostics, not desktop control
+
+OpenRouter works as before. For **OpenCode server 2.7.0** (not a Zen API key, the CLI's personal session, or an OpenAI-compatible endpoint), specify `opencode:<providerID>/<selectable-id>`. IDs are case-sensitive and may include nested model paths. There is no default model or fallback.
+
+1. **Start offline.** `freefall doctor --opencode-fixture opencode:fixture/demo-vision` exercises the V2 session, multimodal generate and incremental SSE paths against an in-memory server. The fake reads two generated red/blue images. No accounts, processes, screens, prompts from your desktop, API keys, or network inference are used. A green result checks Freefall's wire handling, not a real model or the security of a server.
+2. **Optional metadata only.** With your own dedicated server, `freefall models --provider opencode --vision` reads only `GET /api/info` and `GET /api/model`. Only explicitly enabled chat models advertising text + image input and text output pass this filter. No sessions, generation, redirects, persistent model caches or automatic fallback. Set `FREEFALL_OPENCODE_BASE_URL` (or `[base_urls].opencode` in your trusted Freefall config); default `http://127.0.0.1:4096`. Use a numeric loopback IP with no path or credentials. Loopback identifies the **broker**, not where its selected model runs.
+3. **Authentication is separate from inference.** The default metadata probe is anonymous. To use dedicated server Basic auth, configure verified loopback **HTTPS** with an IP-matching certificate; set `FREEFALL_OPENCODE_CA_FILE` to its dedicated trust anchor, `FREEFALL_OPENCODE_AUTH_ORIGIN` to the exact HTTPS origin, and supply `OPENCODE_PASSWORD` privately. The username is `opencode`. No upstream keys are read or forwarded. A normal HTTP server requiring Basic will report an authentication error; do not disable server authentication to make the check pass.
+4. **No live run or Drive.** The adapter currently rejects real tasks **before sending any content**. A server may use plugins, secondary models, billable cloud inference and persistent storage. Metadata and a deny-tools payload do not prove isolation, role fidelity, budget enforcement or coordinate accuracy. Do not use `run --dry-run` to test privacy: for other providers it can still capture and share content.
+
+Maintainers: with a local copy of [the exact upstream OpenAPI file](https://github.com/anomalyco/opencode/blob/v2.7.0/packages/protocol/openapi.json), run `PYTHONPATH=src python scripts/check_opencode_contract.py /path/to/openapi.json`. It checks the pinned digest, synthetic HTTP exchanges and SSE event schemas without running a model.
+
 ## Use any model
 
 | Provider string | Uses |
@@ -441,6 +452,7 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 | `gemini-live:<model>` | Gemini Live API (audio and frames in) |
 | `gemini-computer-use:<model>` | Gemini Computer Use, actions converted to commands |
 | `openrouter:<model id>` | any model on OpenRouter, e.g. `openrouter:openai/gpt-6.1-terra` (default), or Claude Fable 5.2, Claude Opus 5.6, GPT-6.3 Astra, GPT-6 Luna |
+| `opencode:<providerID>/<selectable-id>` | V2.7.0 metadata and offline fixtures only; **not a live planner** |
 | `deepseek:<model>` | DeepSeek Chat Completions, streamed with thinking off, e.g. `deepseek:deepseek-flash` (`deepseek-v4-pro` cannot read images) |
 | `ollama:<model>`, `lmstudio:<model>`, `vllm:<model>`, `openai-compatible:<model>` | local or self-hosted servers |
 | `chatgpt:` or `chatgpt:<model>` | your ChatGPT plan, no API key: runs the Codex CLI you installed and signed in with (`codex login`), locked down (no shell, apps, web search or MCP servers, read-only, ephemeral) to one tool that returns command lines. In the app: Settings > Models > Use my ChatGPT plan |
