@@ -432,6 +432,8 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 
 ## OpenCode V2: diagnostics, not desktop control
 
+Development roadmap and verified progress: [implementation plan](docs/FREEFALL-OPENCODE-ROADMAP-AUDITORIA.md) · [dev status](docs/OPENCODE-DEV-STATUS.md).
+
 OpenRouter works as before. For **OpenCode server 2.7.0** (not a Zen API key, the CLI's personal session, or an OpenAI-compatible endpoint), specify `opencode:<providerID>/<selectable-id>`. IDs are case-sensitive and may include nested model paths. There is no default model or fallback.
 
 1. **Start offline.** `freefall doctor --opencode-fixture opencode:fixture/demo-vision` exercises the V2 session, multimodal generate and incremental SSE paths against an in-memory server. The fake reads two generated red/blue images. No accounts, processes, screens, prompts from your desktop, API keys, or network inference are used. A green result checks Freefall's wire handling, not a real model or the security of a server.
