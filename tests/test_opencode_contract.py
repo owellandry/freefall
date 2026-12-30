@@ -419,3 +419,34 @@ def test_help_describes_service_aware_precedence(capsys):
         cli.main(["serve", "--help"])
     text = " ".join(capsys.readouterr().out.split())
     assert "app's choice across services" in text and "--provider overrides both" in text
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        {"text": "red"},
+        {"text": "red", "cost": 0, "tokens": {}},
+        {"text": "red", "cost": float("inf")},
+        {"text": "", "tokens": {}, "cost": False},
+        {"text": "x" * 35000},
+    ],
+)
+def test_incomplete_or_unbounded_generate_response_never_treated_as_success(result):
+    broker = Broker()
+
+    def handle(r):
+        if r.url.path.endswith("/generate"):
+            return httpx.Response(200, content=json.dumps({"data": result}).encode())
+        return broker.handle(r)
+
+    with pytest.raises(ProviderError):
+        asyncio.run(FixtureSession(SPEC, httpx.MockTransport(handle)).generate(marker_image()))
+    assert broker.sid is None
+
+
+def test_conflicting_reused_event_id_is_not_valid_replay():
+    turn = Turn("ses_one", {}, StreamTiming())
+    event = {"type": "session.execution.started", "id": "evt_same", "data": {"sessionID": "ses_one"}}
+    assert turn.accept(event) is None
+    with pytest.raises(ProviderError):
+        turn.accept({**event, "type": "session.tool.called"})

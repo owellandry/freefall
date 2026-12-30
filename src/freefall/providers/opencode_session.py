@@ -22,7 +22,7 @@ from ..catalog import CatalogError
 from ..config import ConfigError, parse_opencode_spec
 from .base import StreamTiming
 from .opencode import BLOCKED, _models, validate_info
-from .opencode_events import MAX_FRAME, Turn, events, invalid
+from .opencode_events import MAX_FRAME, MAX_TEXT, Turn, events, invalid
 
 
 @asynccontextmanager
@@ -153,15 +153,37 @@ class FixtureSession:
                 {"prompt": "Name the marker colors in input image order.", "files": attachment},
             )
             data = result.get("data")
-            if not isinstance(data, dict) or not isinstance(data.get("text"), str) or not data["text"].strip():
+            if not isinstance(data, dict):
                 raise invalid()
-            return data["text"]
+            tokens, cost, text = data.get("tokens"), data.get("cost"), data.get("text")
+            cache = tokens.get("cache") if isinstance(tokens, dict) else None
+            if (
+                not isinstance(text, str)
+                or not text.strip()
+                or len(text.encode("utf-8")) > MAX_TEXT
+                or type(cost) not in (int, float)
+                or not 0 <= cost <= 2**53 - 1
+                or not isinstance(cache, dict)
+                or not all(
+                    type(n) is int and 0 <= n <= 2**53 - 1
+                    for n in (
+                        tokens.get("input"),
+                        tokens.get("output"),
+                        tokens.get("reasoning"),
+                        cache.get("read"),
+                        cache.get("write"),
+                    )
+                )
+            ):
+                raise invalid()
+            return text
 
     async def stream(self, jpeg: bytes | Sequence[bytes]):
         """One POST; no implicit retry, resume or duplicate terminal snapshot emission."""
         attachment = self._files(jpeg)
         self.timing = StreamTiming()
         async with _bounded_turn(), self._session() as (client, path, sid):
+            client.cookies.clear()
             async with client.stream("GET", "/api/event", headers={"accept": "text/event-stream"}) as resp:
                 reader = events(resp)
                 try:

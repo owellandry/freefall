@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import AsyncIterator
 from typing import Any
@@ -81,7 +82,7 @@ class Turn:
 
     def __init__(self, sid: str, model: dict[str, str], timing: StreamTiming):
         self.sid, self.model, self.timing = sid, model, timing
-        self.ids: set[str] = set()
+        self.ids: dict[str, bytes] = {}
         self.phase = "queued"
         self.message: str | None = None
         self.part: int | None = None
@@ -93,9 +94,14 @@ class Turn:
         kind, rec, event_id = event["type"], event["data"], event["id"]
         if kind in {"server.connected", "server.heartbeat"} or rec.get("sessionID") != self.sid:
             return None
+        # Identical redelivery is harmless; conflicting reuse (including a
+        # tool/failure under an already seen id) cannot be discarded as replay.
+        digest = hashlib.sha256(json.dumps([kind, rec], sort_keys=True).encode()).digest()
         if event_id in self.ids:
+            if self.ids[event_id] != digest:
+                raise invalid()
             return None
-        self.ids.add(event_id)
+        self.ids[event_id] = digest
         if len(self.ids) > MAX_EVENTS:
             raise invalid()
         if kind == "session.execution.started":
