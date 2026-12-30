@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from typing import Any, Iterable
 
+from .providers.base import billed_cost
+
 # The longest string a record carries. Model ids are well under it.
 MAX_TEXT = 64
 
@@ -44,12 +46,11 @@ def _count(v: Any) -> int | None:
     return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
 
 
-def cost(vendor: str, timing: Any) -> tuple[float | None, str]:
+def cost(vendor: str, timing: Any, *, on_device: bool = False) -> tuple[float | None, str]:
     """(dollars, billing) for one request: billing is reported, local, fake, plan or unknown."""
-    reported = getattr(timing, "cost_usd", None)
-    if isinstance(reported, (int, float)) and not isinstance(reported, bool) and reported >= 0:
-        return float(reported), "reported"
-    if vendor in LOCAL_VENDORS:
+    if (reported := billed_cost(getattr(timing, "cost_usd", None))) is not None:
+        return reported, "reported"
+    if on_device is True and vendor in LOCAL_VENDORS:
         return 0.0, "local"
     if vendor in FAKE_VENDORS:
         return 0.0, "fake"
@@ -64,6 +65,7 @@ def model_call(
     provider_name: str,
     timing: Any,
     images: int,
+    on_device: bool = False,
     task_id: Any = None,
     turn: int | None = None,
     cmd_ids: Iterable[str] = (),
@@ -72,7 +74,7 @@ def model_call(
     if source not in SOURCES:
         raise ValueError(f"unknown model call source {source!r}")
     vendor, model = split_name(provider_name)
-    usd, billing = cost(vendor, timing)
+    usd, billing = cost(vendor, timing, on_device=on_device)
     return {
         "task_id": None if task_id is None else _short(task_id),
         "source": source,

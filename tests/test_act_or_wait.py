@@ -505,3 +505,18 @@ def test_a_not_ready_screen_drops_the_held_turn_and_plans_it_again(monkeypatch):
     assert ran[:2] == ["click 10 10", "click 40 40"], ran
     assert decider.checks >= 3
     assert result.turns <= 3  # the dropped turns are not counted against max_turns
+
+
+def test_window_heartbeats_do_not_extend_opening_time_even_after_ring_eviction():
+    baseline = fr(0, windows=1)
+    windows = settle.WindowTransitions()
+
+    def check(now, frames):
+        view = View(0.05, now, frames, before=baseline, windows=windows)
+        return asyncio.run(LocalJudge().look(view)).opening
+
+    assert check(0.11, [baseline, fr(0.1, windows=2)]) == 1.0
+    assert check(1.01, [fr(0.5, windows=2), fr(1, windows=2)]) == 0.0
+    assert check(1.06, [fr(1, windows=2), fr(1.05, windows=3)]) == 1.0
+    assert check(1.07, [fr(1.06, windows=None)]) == 0.0
+    assert check(1.08, [fr(1.075, windows=1)]) == 0.0

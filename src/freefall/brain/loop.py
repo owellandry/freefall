@@ -2628,6 +2628,10 @@ def _empty_queue() -> tuple[list[Command], bool]:
     return [], True
 
 
+class PlannerBudgetExpired(Exception):
+    """The session's planner deadline was reached, not a provider error."""
+
+
 class Brain:
     # A mutating line, or a line a `point` returns, that is denied, declined
     # or fails stops the run (public #296): the lines after it were planned
@@ -2844,6 +2848,7 @@ class Brain:
         self._inspect_source: Frame | None = None
         self._retry_zoom: tuple[Frame, list[Frame]] | None = None
         self.interrupted = asyncio.Event()
+        self._planner_deadline: float | None = None  # absolute session clock, never reset by stream traffic
         self._reading: asyncio.Timeout | None = None  # the wait for the model's next chunk
         # Why each pending interrupt was raised, in order: a user takeover, the
         # brain's own stale-plan replan (`_replan_watch`) and a line the client
@@ -8791,17 +8796,31 @@ class Brain:
     async def _next_chunk(self, stream: AsyncIterator[str]) -> str | None:
         """The reply's next chunk, None at its end, "" when the run stops first
         (`_stop_watch`): the read is cancelled, which closes the request."""
-        read = asyncio.timeout(None)
+        deadline = self._planner_deadline
+        remaining = None if deadline is None else deadline - self.clock.now()
+        read = asyncio.timeout(remaining)
         try:
             async with read:
                 self._reading = read
-                return await anext(stream)
-        except StopAsyncIteration:
-            return None
-        except Exception:
+                # A stop may arrive between reads, when the watcher has no
+                # timeout to wake. Check again before handing control away.
+                if self.interrupted.is_set() or self.killswitch.stopped:
+                    return ""
+                if remaining is not None and remaining <= 0:
+                    raise PlannerBudgetExpired
+                chunk = await anext(stream, None)
+                # Also cover buffered chunks and generators suppressing cancellation.
+                if self.interrupted.is_set() or self.killswitch.stopped:
+                    return ""
+                if read.expired() or (deadline is not None and self.clock.now() >= deadline):
+                    raise PlannerBudgetExpired
+                return chunk
+        except TimeoutError:
             if not read.expired():
                 raise
-            return ""
+            if self.interrupted.is_set() or self.killswitch.stopped:
+                return ""
+            raise PlannerBudgetExpired from None
         finally:
             self._reading = None
 
@@ -8817,7 +8836,7 @@ class Brain:
                     await self.interrupted.wait()
             except TimeoutError:
                 pass
-        if self._reading is not None:
+        if self._reading is not None and not self._reading.expired():
             self._reading.reschedule(0)
 
     async def _wait_frames(self, hold_turn: bool = False) -> str | None:
@@ -9050,6 +9069,7 @@ class Brain:
             window_id = self._ax_window_identity(table)
             can_diff = (
                 turn > 1
+                and getattr(self.provider, "supports_ax_history", True)
                 and self._ax_anchor_lines is not None
                 and self._ax_anchor_turn is not None
                 and self._ax_anchor_user is not None
@@ -9427,7 +9447,14 @@ class Brain:
                         streamed_any = True
                         await self.say_stream.partial(words)
             else:
-                if guard.missing:
+                if guard.replay_short:
+                    stopped = True
+                    parser.buffer = ""
+                    self._log("stream_short_replay", turn=turn)
+                    self.feedback.append(
+                        "The retry ended before confirming the prior reply. Reobserve before planning."
+                    )
+                elif guard.missing:
                     # A gap that was never filled: the lines after it never run.
                     self.print(f"reply incomplete: {guard.missing} chunk(s) arrived after a gap that never filled")
                     self._log("stream_gap", turn=turn, waiting=guard.missing)
@@ -9453,7 +9480,7 @@ class Brain:
             queue.put_nowait(None)
             await disp_task
         except (asyncio.CancelledError, Exception) as exc:
-            if isinstance(exc, Exception):
+            if isinstance(exc, Exception) and not isinstance(exc, PlannerBudgetExpired):
                 # The dispatcher re-raises its own failures here too; only the
                 # stream's are the model's.
                 failed = disp_task.done() and not disp_task.cancelled() and disp_task.exception() is exc
@@ -9492,6 +9519,9 @@ class Brain:
         reply_text = "".join(text_parts)
         unsafe_anchor = (
             turn_unsafe_anchor
+            or guard.replay_short
+            or guard.missing
+            or guard.diverged is not None
             or rejected
             or self._refused_turn
             or bool(self._turn_refused)
@@ -12371,6 +12401,7 @@ class Brain:
         self._undo_send_told = False  # UNDO_SEND_NOTE was given in this run
         self._event_closed_by_key = False  # per run (_calendar_escape): a past task's key refuses no done
         start = self.clock.now()
+        self._planner_deadline = start + self.cfg.max_seconds
         if self.tasks.active() is None:
             if self.note_task_id is None:
                 self.tasks.add(task, activate=True)
@@ -12687,6 +12718,12 @@ class Brain:
                 self._hold = None
             try:
                 n, stopped = await turn_task
+            except PlannerBudgetExpired:
+                if self.killswitch.stopped or self.interrupted.is_set():
+                    result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
+                else:
+                    result.status = "timeout"
+                break
             except Exception as exc:
                 unreadable = self._model_failed and unreadable_reply(exc)
                 if unreadable and not reread and self._turn_commands == 0 and not self.killswitch.stopped:

@@ -290,3 +290,19 @@ def test_chat_text_from_a_failed_codex_attempt_is_dropped():
 
     text, _ = _codex(turn)
     assert text == 'click 1 1\ndone "ok"\n'
+
+
+@pytest.mark.parametrize("prefix", ["", 'say "first"\n'])
+def test_short_replay_never_flushes_unconfirmed_old_text(prefix):
+    class Short(FakeProvider):
+        async def stream(self, messages, **kw):
+            yield Delta(prefix + 'say "stale"', 0)
+            yield Delta(prefix + "say ", 0, attempt=1)
+
+    from test_takeover_recovery import make
+
+    brain, _, _ = make("", dry_run=True, max_turns=1)
+    brain.provider = Short()
+    result = asyncio.run(brain.run("inspect the window"))
+    assert [t.command for t in result.timings] == (['say "first"'] if prefix else [])
+    assert brain._ax_anchor_turn is None

@@ -22,6 +22,7 @@ import json
 from datetime import datetime, timezone
 
 import httpx
+import pytest
 
 from freefall.act.executor import ExecResult
 from freefall.brain import prompt as prompt_mod
@@ -704,7 +705,8 @@ def test_denied_and_secret_turns_never_anchor_and_anchor_assistant_redacts_typed
     assert "[typed 16 chars: text]" in replayed_assistant
 
 
-def test_mid_run_task_update_forces_full_ax_reanchor():
+@pytest.mark.parametrize("history", [True, False])
+def test_mid_run_task_update_forces_full_ax_reanchor(history):
     """When `self.task` changes mid-run (e.g. live voice follow-up via add_utterance),
     the next turn must re-anchor fresh rather than replaying a stale `Task:` anchor."""
     rows = [_row(i, f"Row {i}") for i in range(1, 16)]
@@ -713,6 +715,7 @@ def test_mid_run_task_update_forces_full_ax_reanchor():
         verify_done=False,
         app_response_timeout_s=0.01,
     )
+    provider.supports_ax_history = history
     brain.elements = ElementStore()
     f0 = brain.ring.newest()
     assert f0 is not None
@@ -733,8 +736,10 @@ def test_mid_run_task_update_forces_full_ax_reanchor():
     brain.executor.execute = on_exec  # type: ignore[method-assign]
     result = asyncio.run(brain.run("open Notes"))
     assert result.status == "done" and len(provider.calls) == 3
-    # Turn 2 used Turn 1's anchor (diff turn: 4 messages).
-    assert len(provider.calls[1]["messages"]) == 4
+    # Adapters with no qualified AX history must get a fresh two-message full table.
+    messages = provider.calls[1]["messages"]
+    assert len(messages) == (4 if history else 2)
+    assert ('#10 button "Row 10"' not in messages[-1].content) is history
     # Turn 3 saw updated self.task -> MUST re-anchor fresh (2 messages, full table, updated Task:)!
     assert len(provider.calls[2]["messages"]) == 2
     t3_ctx = provider.calls[2]["messages"][-1].content

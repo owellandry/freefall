@@ -182,3 +182,15 @@ def test_the_turn_planned_again_still_gets_the_feedback_of_the_turn_before():
     assert said in failed, "turn 2 is told what went wrong in turn 1"
     assert said in retried, "and so is the same turn planned again"
     assert turn_of(provider.calls[1]) == turn_of(provider.calls[2])
+
+
+def test_explicit_no_retry_wins_over_nested_503_and_xml_message():
+    from freefall.providers.base import unreadable_reply
+
+    try:
+        raise ProviderError("busy", status=503)
+    except ProviderError as upstream:
+        outer = ProviderError("XML syntax error", status=503, retryable=False)
+        outer.__cause__ = upstream
+    assert blip_delay(outer) is None
+    assert not unreadable_reply(outer)

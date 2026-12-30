@@ -36,7 +36,7 @@ NOTES = [
 
 
 def test_appending_the_same_text_again_refuses_the_early_done():
-    assert "did not land" in done_recheck.retyped(NOTES)
+    assert "may not have landed" in done_recheck.retyped(NOTES)
 
 
 def test_one_append_or_a_different_text_is_no_reason():
@@ -155,7 +155,7 @@ def test_an_early_done_after_appending_the_same_text_again_is_refused():
     # step_done: not done after the first try, "done" after the second (the recorded run's p 0.99).
     result, events, provider = run(script, "add butter to my Groceries note", step_done=[0.1, 0.99])
     refused = [f for k, f in events if k == "early_done_refused"]
-    assert refused and "did not land" in refused[0]["reason"]
+    assert refused and "may not have landed" in refused[0]["reason"]
     assert len(provider.calls) == 3 and result.status == "done" and result.summary == "Added butter.", result
 
 
@@ -164,3 +164,15 @@ def test_an_early_done_after_one_append_is_taken_as_before():
     result, events, provider = run(script, "add butter to my Groceries note", step_done=0.99)
     assert not [1 for k, _ in events if k == "early_done_refused"]
     assert result.status == "done" and "without another planner turn" in result.summary, result
+
+
+def test_equal_typing_records_use_their_own_context():
+    rows = [
+        ran(1, "press", keys=("end",)),
+        ran(1, "type", "draft"),
+        ran(2, "type", "draft"),
+        ran(2, "press", keys=("end",)),
+        ran(2, "type", "draft"),
+    ]
+    assert done_recheck.retyped(rows)
+    assert not done_recheck.retyped(rows[:-1] + [ran(2, "press", keys=("ctrl", "a")), rows[-1]])

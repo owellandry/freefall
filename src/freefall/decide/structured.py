@@ -1,9 +1,11 @@
 """Portable JSON fallback and shared answer validation."""
 
+import asyncio
 import json
 from time import perf_counter
 
 from ..providers.base import Message, Provider
+from ..providers.stream_guard import StreamGuard
 from .base import Answer, MalformedDecision, Question
 
 
@@ -103,6 +105,9 @@ class StructuredDecider:
     def __init__(self, provider: Provider):
         self.provider = provider
         self.name = f"structured:{provider.name}"
+        # Legacy adapters store timing on the provider. Do not read another
+        # overlapping decision's truncation flag as this decision's.
+        self._stream_lock = asyncio.Lock()
 
     async def decide(self, questions: list[Question], *, text="", images=(), state=None):
         if not questions:
@@ -124,11 +129,24 @@ class StructuredDecider:
             ],
         }
         messages = [Message("system", _PROMPT), Message("user", json.dumps(payload))]
-        chunks = [
-            chunk
-            async for chunk in self.provider.stream(messages, images=images, max_tokens=max(800, 128 * len(questions)))
-        ]
-        raw = "".join(chunks).strip()
+        guard = StreamGuard()
+        async with self._stream_lock:
+            stream = self.provider.stream(messages, images=images, max_tokens=max(800, 128 * len(questions)))
+            try:
+                async for chunk in stream:
+                    guard.feed(chunk)
+                    if guard.diverged:
+                        raise MalformedDecision("Inconsistent decision stream")
+                if (
+                    guard.missing
+                    or guard.replay_short
+                    or getattr(getattr(self.provider, "timing", None), "truncated", False)
+                ):
+                    raise MalformedDecision("Incomplete decision stream")
+            finally:
+                if (close := getattr(stream, "aclose", None)) is not None:
+                    await close()
+        raw = guard.text.strip()
         if raw.startswith("```") and raw.endswith("```"):
             raw = raw[3:-3].removeprefix("json").strip()
         return answers(questions, _rows(raw), self.name, start)

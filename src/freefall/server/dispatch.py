@@ -2067,6 +2067,7 @@ class SessionBrain(Brain):
         record = activity.model_call(
             source="planner",
             provider_name=name,
+            on_device=getattr(self.provider, "billing_on_device", False),
             timing=timing,
             images=images,
             task_id=current,

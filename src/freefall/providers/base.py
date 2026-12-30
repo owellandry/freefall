@@ -41,8 +41,20 @@ __all__ = [
     "StreamTiming",
     "ProviderError",
     "Delta",
+    "billed_cost",
     "prompt_cache_key",
 ]
+
+
+def billed_cost(value: object) -> float | None:
+    """Keep an actual finite, non-negative dollar amount; never guess."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        amount = float(value)
+    except OverflowError:
+        return None
+    return amount if math.isfinite(amount) and amount >= 0 else None
 
 
 def prompt_cache_key(seed: str | None = None) -> str:
@@ -78,7 +90,9 @@ class ProviderError(RuntimeError):
     configured keys and token shapes (`freefall.redact`) as a backstop;
     adapters should still never put a key in it."""
 
-    def __init__(self, *args: object, status: int | None = None, retry_after: float | None = None) -> None:
+    def __init__(
+        self, *args: object, status: int | None = None, retry_after: float | None = None, retryable: bool | None = None
+    ) -> None:
         from ..redact import redact
 
         super().__init__(*(redact(a) if isinstance(a, str) else a for a in args))
@@ -86,6 +100,8 @@ class ProviderError(RuntimeError):
         # seconds, when there was one (blip_delay and next_step read them).
         self.status = status
         self.retry_after = retry_after
+        # False: the adapter cannot prove repeating this request is safe.
+        self.retryable = retryable
 
 
 # A model blip: the server was busy or failed, or the connection did. Planning
@@ -114,6 +130,10 @@ def _chain(exc: BaseException):
         seen.add(id(e))
         yield e
         e = e.__cause__ or e.__context__
+
+
+def _forbids_retry(exc: BaseException) -> bool:
+    return any(isinstance(e, ProviderError) and e.retryable is False for e in _chain(exc))
 
 
 def _status(e: BaseException) -> int | None:
@@ -146,6 +166,8 @@ def _network(e: BaseException) -> bool:
 def blip_delay(exc: BaseException) -> float | None:
     """Seconds to wait before planning the turn once more, or None when the
     failure is not a blip. Retry-After is honoured up to BLIP_MAX_WAIT_S."""
+    if _forbids_retry(exc):
+        return None
     for e in _chain(exc):
         if _status(e) in BLIP_STATUS:
             wait = getattr(e, "retry_after", None)
@@ -159,6 +181,8 @@ def blip_delay(exc: BaseException) -> float | None:
 
 def next_step(exc: BaseException) -> str | None:
     """What the user can do about a failed model call, in one sentence."""
+    if _forbids_retry(exc):
+        return None  # do not suggest submitting again with unknown delivery
     for e in _chain(exc):
         status = _status(e)
         if status in (401, 403):
@@ -180,7 +204,7 @@ def unreadable_reply(exc: BaseException) -> bool:
     error on line 3: unexpected EOF" ("qwen tool call parsing failed" in its
     log). The request itself was fine, so planning the turn once more can
     work. Any other provider error is not this."""
-    if not isinstance(exc, ProviderError):
+    if not isinstance(exc, ProviderError) or _forbids_retry(exc):
         return False
     text = str(exc).lower()
     return "xml syntax error" in text or "tool call parsing failed" in text

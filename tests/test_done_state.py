@@ -613,3 +613,13 @@ def test_the_expanded_new_event_popover_is_not_saved_either():
     assert done_state.event_unsaved(DENTIST, [r for r in EXPANDED if r.get("id") != "allday-checkbox"]) is None
     assert done_state.event_unsaved(DENTIST, [r for r in EXPANDED if r["role"] != "AXTextField"]) is None
     assert done_state.event_unsaved("open the Notes app", EXPANDED) is None
+
+
+def test_compound_duration_is_not_its_last_digit():
+    for phrase in ("twenty-five", "twenty five"):
+        task = f"set a timer for {phrase} minutes"
+        assert done_state.asked_duration(task) == 1500
+        assert done_state.timer_mismatch(task, [left("5:00")])
+        assert not done_state.timer_mismatch(task, [left("24:59")])
+    assert done_state.asked_duration("timer for one hundred and twenty-five minutes") is None
+    assert done_state.asked_duration("timer for ninety nine seconds") == 99

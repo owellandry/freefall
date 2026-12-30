@@ -174,8 +174,8 @@ def timing(**kw):
     [
         ("openrouter:google/gemini-3.1-flash-lite", 0.0021, 0.0021, "reported"),
         ("openrouter:google/gemini-3.1-flash-lite", 0, 0.0, "reported"),
-        ("ollama:qwen2.5vl:7b", None, 0.0, "local"),
-        ("lmstudio:qwen2.5-vl-7b", None, 0.0, "local"),
+        ("ollama:qwen2.5vl:7b", None, None, "unknown"),
+        ("lmstudio:qwen2.5-vl-7b", None, None, "unknown"),
         ("fake:scripted", None, 0.0, "fake"),
         ("chatgpt:default", None, None, "plan"),
         ("anthropic:claude-sonnet-5-6", None, None, "unknown"),  # never a guess
@@ -215,3 +215,50 @@ def test_record_is_counts_and_short_names_only():
     }
     with pytest.raises(ValueError):
         activity.model_call(source="planner-ish", provider_name="fake:x", timing=None, images=0)
+
+
+@pytest.mark.parametrize(
+    "vendor,model,base,billing",
+    [
+        ("ollama", "vision", "http://127.0.0.1:11434/v1", "local"),
+        ("ollama", "vision", "https://remote.example.invalid/v1", "unknown"),
+        ("ollama", "vision:cloud", "http://localhost:11434/v1", "unknown"),
+        ("lmstudio", "vision", "http://[::1]:1234/v1", "local"),
+        ("lmstudio", "vision", "https://remote.example.invalid/v1", "unknown"),
+        ("opencode", "ollama/vision", "http://localhost:4096", "unknown"),
+    ],
+)
+def test_billing_uses_actual_route_not_provider_prefix(vendor, model, base, billing):
+    from freefall.providers.openai_compatible import OpenAICompatibleProvider
+
+    p = OpenAICompatibleProvider(model, None, base, vendor)
+    r = activity.model_call(
+        source="planner", provider_name=p.name, timing=None, images=0, on_device=p.billing_on_device
+    )
+    assert (r["usd"], r["billing"]) == (0.0 if billing == "local" else None, billing)
+
+
+@pytest.mark.parametrize("bad", [float("inf"), float("nan"), 10**400, True])
+def test_model_call_sanitizes_unrepresentable_cost_at_logging_boundary(bad):
+    assert activity.cost("openrouter", timing(cost_usd=bad)) == (None, "unknown")
+
+
+def test_model_called_carries_verified_route_without_disclosing_endpoint():
+    from freefall.providers.openai_compatible import OpenAICompatibleProvider
+    from freefall.server.dispatch import SessionBrain
+
+    events = []
+
+    async def emit(kind, **data):
+        events.append((kind, data))
+
+    async def run(base):
+        provider = OpenAICompatibleProvider("vision", None, base, "ollama")
+        session = SimpleNamespace(capabilities={"activity.log"}, emit=emit)
+        brain = SimpleNamespace(provider=provider, executor=SimpleNamespace(s=session), timings=[])
+        await SessionBrain.model_called(brain, turn=1, timing=None, images=0)
+
+    asyncio.run(run("https://remote.example.invalid/v1"))
+    asyncio.run(run("http://127.0.0.1:11434/v1"))
+    assert [(kind, data["billing"]) for kind, data in events] == [("model.call", "unknown"), ("model.call", "local")]
+    assert ".invalid" not in repr(events) and "11434" not in repr(events)

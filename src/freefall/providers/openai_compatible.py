@@ -10,7 +10,7 @@ from ..commands import model_space
 from ..config import _is_loopback
 from ..redact import redact_provider_text
 from ._http import sse_json
-from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec, prompt_cache_key
+from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec, billed_cost, prompt_cache_key
 from .gemini import gemini_frame_image
 
 OLLAMA_PORT = 11434
@@ -56,6 +56,23 @@ def build_payload(model: str, messages: list[Message], images: Sequence[Frame], 
     }
 
 
+def _primary_choice(choices: object) -> dict | None:
+    """Only alternative 0 is the requested plan. Old single-choice servers omit index."""
+    if choices is None or choices == []:
+        return None  # a usage-only event
+    if not isinstance(choices, list) or not all(isinstance(c, dict) for c in choices):
+        raise ProviderError("invalid choices in completion stream")
+    if len(choices) == 1 and "index" not in choices[0]:
+        return choices[0]
+    by_index: dict[int, dict] = {}
+    for choice in choices:
+        i = choice.get("index")
+        if type(i) is not int or i < 0 or i in by_index:
+            raise ProviderError("ambiguous choice index in completion stream")
+        by_index[i] = choice
+    return by_index.get(0)
+
+
 class OpenAICompatibleProvider:
     supports_images = True
     supports_audio_in = False
@@ -85,6 +102,22 @@ class OpenAICompatibleProvider:
         self.timing = StreamTiming()
         self.coordinate_space = model_space(model)
         self.prompt_cache_key = prompt_cache_key()
+
+    @property
+    def billing_on_device(self) -> bool:
+        """Only direct local-model routes; a loopback gateway may forward requests."""
+        from ..safety.egress import _ollama_cloud
+
+        try:
+            parts = urlsplit(self.base_url)
+            return (
+                self.vendor in {"ollama", "lmstudio"}
+                and parts.scheme in {"http", "https"}
+                and _is_loopback(parts.hostname)
+                and not _ollama_cloud(self.name)
+            )
+        except ValueError:
+            return False
 
     def set_cache_key(self, seed: str | None) -> None:
         self.prompt_cache_key = prompt_cache_key(seed)
@@ -126,8 +159,13 @@ class OpenAICompatibleProvider:
                 err = ev["error"]
                 msg = err.get("message", "") if isinstance(err, dict) else str(err)
                 raise ProviderError(f"{self.vendor} error: {redact_provider_text(msg)[:200]}")
-            for choice in ev.get("choices") or []:
-                text = (choice.get("delta") or {}).get("content")
+            if (choice := _primary_choice(ev.get("choices"))) is not None:
+                delta = choice.get("delta")
+                if delta is not None and not isinstance(delta, dict):
+                    raise ProviderError("invalid delta in completion stream")
+                text = (delta or {}).get("content")
+                if text is not None and not isinstance(text, str):
+                    raise ProviderError("invalid text content in completion stream")
                 if text:
                     self.timing.mark_token()
                     yield text
@@ -146,9 +184,8 @@ class OpenAICompatibleProvider:
                 created = usage.get("cache_creation_input_tokens")
                 if isinstance(created, int) and not isinstance(created, bool) and created >= 0:
                     self.timing.cache_creation_tokens = created
-                cost = usage.get("cost")
-                if isinstance(cost, (int, float)) and not isinstance(cost, bool) and cost >= 0:
-                    self.timing.cost_usd = float(cost)
+                if (cost := billed_cost(usage.get("cost"))) is not None:
+                    self.timing.cost_usd = cost
         self.timing.mark_done()
 
 

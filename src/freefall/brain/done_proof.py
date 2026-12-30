@@ -548,7 +548,7 @@ def contradicts(
         return "the last turn only opened an app"
     earlier = {r.text.strip().casefold() for r in ok if r.turn != acting_turn and r.verb in ("type", "el_type")}
     if any(r.verb in ("type", "el_type") and r.text.strip() and r.text.strip().casefold() in earlier for r in acting):
-        return "the last turn typed again what an earlier turn typed: the first try did not land"
+        return "the last turn typed again what an earlier turn typed: the first try may not have landed"
     if after is not None and (why := find_bar_section(task, ok, list(after.elements.values()))) is not None:
         return why
     if (why := address_not_submitted(task, ok)) is not None:

@@ -126,6 +126,7 @@ class View:
     # The client's own clock when it posted the action (ring.shows_after): a
     # frame captured after it shows the action even when it arrived first.
     client_t: float | None = None
+    windows: WindowTransitions | None = None
 
     def newest(self) -> Frame | None:
         return self.frames[-1] if self.frames else None
@@ -257,17 +258,36 @@ def _busy_table(view: View) -> bool:
     return False
 
 
-def _window_opened(view: View) -> bool:
-    """The newest frame shows another window count than the frame before the
-    step, and arrived less than OPEN_S ago: it may still be animating in."""
-    before = view.frame_before()
-    newest = view.newest()
-    if before is None or newest is None or not view.after(newest):
-        return False
-    w0, w1 = before.meta.get("windows"), newest.meta.get("windows")
-    if w0 is None or w1 is None or w0 == w1:
-        return False
-    return view.now - newest.t < OPEN_S
+@dataclass
+class WindowTransitions:
+    """Per-step count changes survive eviction of the transition frame from the ring."""
+
+    count: int | None = None
+    last_seen: tuple[float, int] | None = None
+    changed_at: float | None = None
+
+    def observe(self, view: View) -> float | None:
+        before, newest = view.frame_before(), view.newest()
+        baseline = before.meta.get("windows") if before else None
+        if type(baseline) is not int or newest is None:
+            return None
+        if self.count is None:
+            self.count = baseline
+        for frame in view.frames:
+            key = (frame.t, frame.seq)
+            n = frame.meta.get("windows")
+            if not view.after(frame) or type(n) is not int or (self.last_seen is not None and key <= self.last_seen):
+                continue
+            self.last_seen = key
+            if self.count != n:
+                self.count, self.changed_at = n, frame.t
+        if self.count == baseline or newest.meta.get("windows") != self.count or self.changed_at is None:
+            return None
+        return self.changed_at + OPEN_S
+
+
+def _opening_until(view: View) -> float | None:
+    return (view.windows or WindowTransitions()).observe(view)
 
 
 class LocalJudge:
@@ -281,7 +301,7 @@ class LocalJudge:
     async def look(self, view: View) -> Signals:
         return Signals(
             loading=1.0 if _busy_table(view) or _spinner(view) else 0.0,
-            opening=1.0 if _window_opened(view) else 0.0,
+            opening=1.0 if (until := _opening_until(view)) is not None and view.now < until else 0.0,
             other_acting=1.0 if view.other_acting else 0.0,
         )
 
@@ -360,8 +380,8 @@ class StepPlan:
         for name, p in signals.items():
             if p is not None and p >= self.threshold:
                 wake = view.now + recheck_s
-                if name == "opening" and (newest := view.newest()) is not None and newest.t + OPEN_S > view.now:
-                    wake = min(wake, newest.t + OPEN_S)  # look again once the window has had time to open
+                if name == "opening" and (until := _opening_until(view)) is not None and until > view.now:
+                    wake = min(wake, until)  # look again once the window has had time to open
                 return Decision(False, name, wake)
         for name, p in signals.items():
             if p is not None and p >= self.unsure and name not in self.rechecked:
@@ -534,6 +554,7 @@ class ActOrWait:
         frames = self.ring.latest(1 << 16)
         before = [f for f in frames if not shows_after(f, since, client_t)]
         baseline = (churn_areas(frames, since, client_t), before[-1] if before else None)
+        windows = WindowTransitions()
         out = StepWait(0.0, "settled")
         react = min(react_s, cap_s)
         if react > 0:
@@ -553,6 +574,8 @@ class ActOrWait:
                     out.reason = "cap"
                     break
                 view = self._view(since, baseline, deadline, client_t)
+                view.windows = windows
+                windows.observe(view)  # remember transitions even on frames where the judge need not run
                 changes = real_changes(view)
                 if out.changed is not None and out.changed not in changes:
                     changes.append(out.changed)  # the reaction the step already saw always counts

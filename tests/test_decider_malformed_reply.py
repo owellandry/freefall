@@ -346,3 +346,33 @@ def test_a_reply_that_is_not_json_is_not_no_credit():
         with pytest.raises(ProviderError) as caught:
             asyncio.run(decider.decide(RISK))
     assert str(caught.value) == "OpenAI Decisions answered HTTP 429"
+
+
+@pytest.mark.parametrize("case", ["repeat", "reorder", "gap", "diverged", "short", "truncated"])
+def test_structured_decisions_respect_position_attempt_and_finish(case):
+    from freefall.providers.base import Delta, StreamTiming
+
+    text = '{"answers":[{"name":"risk","type":"predicate","probability":0.21}]}'
+    start, end = Delta(text[:7], 0), Delta(text[7:], 7)
+
+    class Reply:
+        name = "scripted:json"
+        timing = StreamTiming(truncated=case == "truncated")
+
+        async def stream(self, *args, **kwargs):
+            chunks = {
+                "repeat": [start, start, end],
+                "reorder": [end, start],
+                "gap": [end],
+                "diverged": [start, end, Delta("bad", 0, 1)],
+                "short": [start, end, Delta(text[:4], 0, 1)],
+                "truncated": [start, end],
+            }
+            for chunk in chunks[case]:
+                yield chunk
+
+    if case in {"repeat", "reorder"}:
+        assert asyncio.run(StructuredDecider(Reply()).decide(RISK))[0].probability == 0.21
+    else:
+        with pytest.raises(MalformedDecision):
+            asyncio.run(StructuredDecider(Reply()).decide(RISK))

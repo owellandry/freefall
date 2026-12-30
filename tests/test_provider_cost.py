@@ -48,7 +48,7 @@ def test_zero_cost_is_a_real_answer():
     assert timing_for({"prompt_tokens": 10, "completion_tokens": 1, "cost": 0}).cost_usd == 0.0
 
 
-@pytest.mark.parametrize("cost", [None, "0.01", -1, True])
+@pytest.mark.parametrize("cost", [None, "0.01", -1, True, float("nan"), float("inf"), 10**401])
 def test_missing_or_bad_cost_stays_unknown(cost):
     usage = {"prompt_tokens": 10, "completion_tokens": 1}
     if cost is not None:

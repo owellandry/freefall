@@ -198,3 +198,59 @@ def test_a_stop_while_a_chunk_is_pending_returns_at_once_and_a_late_chunk_runs_n
     # The click came in after the stop: it was read and dropped, never sent.
     assert result.commands == 0 and result.status == "stopped"
     assert brain.executor.backend.posted == []
+
+
+def test_stop_between_silent_reads_closes_without_waiting_for_another_token():
+    brain, _, _ = make("", dry_run=True)
+    provider = Silent('say "hello')
+    brain.provider = provider
+    watch, noticed = brain._stop_watch, asyncio.Event()
+
+    async def watched():
+        await watch()
+        noticed.set()
+
+    class Sink:
+        async def partial(self, words):
+            brain.killswitch.trigger("stop between reads")
+            await noticed.wait()  # the watcher already exited before the next anext
+
+        def withdraw(self):
+            pass
+
+    async def go():
+        brain._stop_watch = watched
+        brain.say_stream = Sink()
+        async with asyncio.timeout(2):
+            return await brain.run("open the window")
+
+    result = asyncio.run(go())
+    assert (result.status, result.commands, provider.closed) == ("stopped", 0, 1)
+
+
+@pytest.mark.parametrize("drip", [False, True])
+def test_session_deadline_closes_silent_or_dripping_stream_without_replanning(drip):
+    class Delayed(FakeProvider):
+        closed = 0
+        calls_count = 0
+
+        async def stream(self, *args, **kwargs):
+            self.calls_count += 1
+            try:
+                while True:
+                    await asyncio.sleep(0.01 if drip else SILENT_S)
+                    yield " "
+            finally:
+                self.closed += 1
+
+    async def go():
+        brain, _, _ = make("", max_seconds=0.18, dry_run=True)
+        brain.provider = provider = Delayed()
+        async with asyncio.timeout(2):
+            result = await brain.run("inspect the window")
+        assert (result.status, result.commands, provider.closed, provider.calls_count) == ("timeout", 0, 1, 1)
+        assert not brain._model_failed
+        await asyncio.sleep(0)
+        assert not [t for t in asyncio.all_tasks() if "_stop_watch" in repr(t)]
+
+    asyncio.run(go())

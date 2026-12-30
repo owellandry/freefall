@@ -42,27 +42,17 @@ if TYPE_CHECKING:
 SENT_BACK = 2  # planner dones sent back before the task ends as could not confirm
 
 _TIMER_TASK = re.compile(r"\b(?:timer|countdown|count\s+down)\b", re.IGNORECASE)
-_NUMBER_WORDS = {
-    "a": 1,
-    "an": 1,
-    "one": 1,
-    "two": 2,
-    "three": 3,
-    "four": 4,
-    "five": 5,
-    "six": 6,
-    "seven": 7,
-    "eight": 8,
-    "nine": 9,
-    "ten": 10,
-    "fifteen": 15,
-    "twenty": 20,
-    "thirty": 30,
-    "forty": 40,
-    "forty-five": 45,
-    "sixty": 60,
-    "ninety": 90,
-}
+_ONES = "one two three four five six seven eight nine".split()
+_TEENS = "ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split()
+_TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split()
+_NUMBER_WORDS = {"a": 1, "an": 1, **{w: i for i, w in enumerate(_ONES + _TEENS, 1)}}
+for _i, _word in enumerate(_TENS, 2):
+    _NUMBER_WORDS[_word] = 10 * _i
+    for _j, _suffix in enumerate(_ONES, 1):
+        for _sep in ("-", " "):
+            _NUMBER_WORDS[f"{_word}{_sep}{_suffix}"] = 10 * _i + _j
+# A duration outside this grammar is unknown, never just its trailing units.
+_LARGER_NUMBER = re.compile(r"\b(?:hundred|thousand|million|billion)s?(?:[\s-]+and)?[\s-]+$", re.I)
 _UNIT_S = {"h": 3600, "m": 60, "s": 1}
 _DURATION = re.compile(
     r"(?<![\w.:])(\d+(?:\.\d+)?|" + "|".join(sorted(map(re.escape, _NUMBER_WORDS), key=len, reverse=True)) + r")"
@@ -85,7 +75,11 @@ def asked_duration(task: str) -> int | None:
     if not task or not _TIMER_TASK.search(task):
         return None
     total = 1800 if _HALF_HOUR.search(task) else 0
-    for number, unit in _DURATION.findall(_HALF_HOUR.sub(" ", task)):
+    rest = _HALF_HOUR.sub(" ", task)
+    for m in _DURATION.finditer(rest):
+        if _LARGER_NUMBER.search(rest[: m.start()]):
+            return None
+        number, unit = m.groups()
         n = float(number) if number[0].isdigit() else _NUMBER_WORDS[number.lower()]
         total += round(n * _UNIT_S[unit[0].lower()])
     return total or None

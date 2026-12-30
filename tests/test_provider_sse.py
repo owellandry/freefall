@@ -114,3 +114,32 @@ def test_multiline_terminal_event_completes_immediately_on_held_open_stream(monk
                 return [s async for s in provider.stream([Message("user", "hi")])]
 
     assert asyncio.run(run()) == ["click 10 20\n"]
+
+
+def test_stream_reads_only_choice_zero_and_ignores_other_finish_reasons(monkeypatch):
+    import json
+
+    events = [
+        {"choices": [{"index": 1, "delta": {"content": "alternate"}}, {"index": 0, "delta": {"content": "first"}}]},
+        {"choices": [{"index": 1, "delta": {}, "finish_reason": "length"}]},
+        {"usage": {"prompt_tokens": 5}},
+    ]
+
+    async def run():
+        body = "".join(f"data: {json.dumps(e)}\n\n" for e in events)
+        transport = httpx.MockTransport(lambda _: httpx.Response(200, text=body))
+        async with httpx.AsyncClient(transport=transport) as client:
+            monkeypatch.setattr(_http, "client", lambda base_url: client)
+            provider = OpenAICompatibleProvider("test", None, "https://example.invalid")
+            assert [s async for s in provider.stream([])] == ["first"]
+            assert not provider.timing.truncated and provider.timing.input_tokens == 5
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "choices", ["[{},{}]", '[{"index":0},{"index":0}]', '[{"index":false}]', '[{"delta":{"content":[]}}]']
+)
+def test_malformed_or_ambiguous_choices_fail_closed(monkeypatch, choices):
+    with pytest.raises(ProviderError):
+        collect(monkeypatch, f'data: {{"choices":{choices}}}\n\n')

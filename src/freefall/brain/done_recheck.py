@@ -56,23 +56,6 @@ def _keys(r: Any) -> frozenset[str]:
     return frozenset(k.casefold() for k in (getattr(r, "keys", ()) or ()))
 
 
-def _appends(r: Any, turn_lines: list[Any]) -> bool:
-    """A typing line that adds to a document: plain `type` (not `type #N`,
-    which sets an element's value) after a key that went to the end of the
-    text in its turn, with no select-all in between. A search or a file name
-    typed again after Cmd+A, after `focus #N` or into `type #N` replaces
-    what was there, and a search often lands on its second try."""
-    if r.verb != "type" or not (r.text or "").strip():
-        return False
-    appending = False
-    for b in turn_lines[: turn_lines.index(r)]:
-        if b.verb == "press" and _keys(b) in TO_END:
-            appending = True
-        elif (b.verb == "press" and _keys(b) in SELECT_ALL) or b.verb in ("el_focus", "el_type"):
-            appending = False
-    return appending
-
-
 def retyped(lines: list[Any]) -> str | None:
     """Why an early done must not be taken: the last acting turn appended
     text that an earlier turn appended too (plain typing, no select-all), so
@@ -89,11 +72,16 @@ def retyped(lines: list[Any]) -> str | None:
         by_turn.setdefault(r.turn, []).append(r)
     appended: dict[str, set[int]] = {}
     for turn, turn_lines in by_turn.items():
+        appending = False
         for r in turn_lines:
-            if _appends(r, turn_lines):
+            if r.verb == "press" and _keys(r) in TO_END:
+                appending = True
+            elif (r.verb == "press" and _keys(r) in SELECT_ALL) or r.verb in ("el_focus", "el_type"):
+                appending = False
+            elif appending and r.verb == "type" and (r.text or "").strip():
                 appended.setdefault(r.text.strip().casefold(), set()).add(turn)
     if any(last in seen and len(seen) >= 2 for seen in appended.values()):
-        return "the last turn typed again what an earlier turn typed: the first try did not land"
+        return "the last turn typed again what an earlier turn typed: the first try may not have landed, or the text may be there twice"
     return None
 
 
