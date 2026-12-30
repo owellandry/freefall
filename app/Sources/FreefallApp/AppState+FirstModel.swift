@@ -19,7 +19,10 @@ extension AppState {
     /// `done` on the main queue. Does nothing to a provider the user chose,
     /// or to one no check could beat.
     func pickFirstModel(then done: @escaping () -> Void) {
-        guard providerPickedForMe else { done(); return }
+        // A stale auto-pick flag from another build is not permission to
+        // replace an unsupported or diagnostic-only selection with a hosted route.
+        guard providerPickedForMe, let selected = BrainLaunch.knownProvider(named: provider),
+              selected.vendor != "opencode" else { done(); return }
         let fromKeys = ModelChoice.firstWorking(keySaved: keyIsSaved, chatgpt: .unchecked, ollamaModels: [])
         applyFirstModel(fromKeys)
         guard ModelChoice.mayImprove(provider: provider) else { done(); return }
@@ -50,7 +53,8 @@ extension AppState {
     }
 
     func applyFirstModel(_ pick: (provider: String, model: String)) {
-        guard pick.provider != provider || pick.model != model else { return }
+        guard let selected = BrainLaunch.knownProvider(named: provider), selected.vendor != "opencode",
+              pick.provider != provider || pick.model != model else { return }
         pickingFirstModel = true
         provider = pick.provider
         model = pick.model

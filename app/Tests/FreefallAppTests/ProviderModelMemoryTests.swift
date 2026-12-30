@@ -142,6 +142,10 @@ private func preselected(_ name: String) -> String { ModelChoice.preselectedMode
     defer { store.removePersistentDomain(forName: suite) }
     #expect(s.provider == "Future vendor" && store.string(forKey: "provider") == "Future vendor")
     #expect(s.providerSpec.isEmpty)
+    store.set(true, forKey: "providerPickedForMe")  // stale preference from an older/newer app
+    var finished = false
+    s.pickFirstModel { finished = true }
+    #expect(finished && s.provider == "Future vendor")
     s.ensureBrain = { _, _ in Issue.record("unexpected fallback launch") }
     s.connect()
     #expect(s.session == nil && s.brainNote == OpenCodeSelection.unknownProvider)
