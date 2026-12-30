@@ -962,6 +962,25 @@ def _port_open(host: str, port: int) -> bool:
         return s.connect_ex((host, port)) == 0
 
 
+def cmd_opencode(args) -> int:
+    from .catalog import CatalogError
+    from .providers.base import ProviderError
+    from .providers.opencode_text import MAX_PROMPT, ask
+
+    try:
+        prompt = sys.stdin.buffer.read(MAX_PROMPT + 1).decode("utf-8")
+        cfg = Config() if args.model.startswith("opencode-go:") else load_config(args.config)
+        answer = ask(args.model, prompt, args.send_to, cfg)
+    except UnicodeError:
+        print("Expected UTF-8 input", file=sys.stderr)
+        return 2
+    except (ProviderError, CatalogError, ConfigError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    print("".join(c for c in answer if c.isprintable() or c in "\n\t"))
+    return 0
+
+
 def cmd_doctor(args) -> int:
     if (spec := getattr(args, "opencode_fixture", None)) is not None:
         # Deliberately before config, hardware, permissions, accounts and ping.
@@ -1916,6 +1935,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     r.add_argument("--quiet", action="store_true", help="hide mapped OS events")
     r.set_defaults(func=cmd_run)
+
+    oc = sub.add_parser("opencode", help="send one coding question from stdin, without desktop access")
+    oc.add_argument("--model", required=True, help="opencode:<provider>/<id> or opencode-go:<id>")
+    oc.add_argument("--send-to", required=True, help="go or exact server HTTPS origin. May use cloud quota")
+    oc.add_argument("--config", help="Freefall config file for OpenCode Server")
+    oc.set_defaults(func=cmd_opencode)
 
     d = sub.add_parser("doctor", help="check permissions, keys and providers")
     common(d)

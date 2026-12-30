@@ -430,6 +430,18 @@ Tools:
 
 Run `freefall serve` with the app connected and the MCP server drives the app through the same brain. With no app connected, it captures the screen itself and runs in dry-run only.
 
+## OpenCode coding questions (experimental)
+
+`freefall opencode` reads one UTF-8 question from standard input (32 KiB maximum). It prints text and exits. Only pipe content you intend to share. No screen, microphone, automatic file collection, action execution, retry or fallback. Both routes can consume quota and retain data.
+
+- **Go** uses a separate `OPENCODE_GO_API_KEY` environment variable. Choose a text model from [Go](https://opencode.ai/docs/console/go/). Each invocation starts a new conversation.
+- **Server 2.7.0** uses the dedicated HTTPS setup below, including Basic authentication. Match the exact origin with `--send-to`. Choose an enabled chat ID from `freefall models --provider opencode`. The server may forward the question to a cloud provider. Use only a trusted isolated instance.
+
+```sh
+echo 'Explain Rust lifetimes' | freefall opencode --model opencode-go:kimi-k3 --send-to go
+echo 'Explain Rust lifetimes' | freefall opencode --model opencode:PROVIDER/MODEL --send-to https://127.0.0.1:4096
+```
+
 ## OpenCode V2: diagnostics, not desktop control
 
 Development roadmap and verified progress: [implementation plan](docs/FREEFALL-OPENCODE-ROADMAP-AUDITORIA.md) · [dev status](docs/OPENCODE-DEV-STATUS.md).
