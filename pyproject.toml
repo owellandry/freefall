@@ -118,6 +118,8 @@ markers = ["real_warm: the test calls providers._http.warm itself (conftest stub
 # CI gate (make ci, docs in CONTRIBUTING.md). Ruff runs on every Python file in
 # the repo; files ignored by git are skipped.
 [tool.ruff]
+# Historical audit: keep its before/after and illustrative snippets byte-identical.
+extend-exclude = ["docs/FREEFALL-OPENCODE-ROADMAP-AUDITORIA.md"]
 line-length = 120
 target-version = "py311"
 
