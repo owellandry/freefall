@@ -1121,6 +1121,12 @@ async def _run_async(args, cfg: Config) -> int:
     live = bool(args.live)
     clock = SessionClock()
     out = Printer(clock)
+    texts = _task_texts(args)
+    try:
+        listed = getattr(args, "_task_list", None) or _validated_task_list(texts)
+    except ValueError as exc:
+        out(f"{exc}; nothing was run")
+        return 2
     tele = Telemetry(cfg.runs_dir, clock)
     mode = "LIVE" if live else "dry-run (nothing is injected)"
     out(f"freefall {__version__} | mode={mode} | session {tele.session_id}")
@@ -1284,15 +1290,9 @@ async def _run_async(args, cfg: Config) -> int:
                 + ("; your input pauses the agent" if live else "")
             )
 
-    texts = _task_texts(args)
     task_text = texts[0] if len(texts) == 1 else "\n".join(texts)
     voice_task = None
     try:
-        try:
-            listed = queue.from_texts(texts)
-        except ValueError as exc:
-            out(f"{exc}; nothing was run")
-            return 2
         if args.voice or args.voice_file:
             from .audio.voice import TranscriptionFailed, VoiceDecisionFailed
 
@@ -1423,6 +1423,14 @@ def _task_texts(args) -> list[str]:
     text = getattr(args, "text", None)
     texts = text if isinstance(text, list) else [text] if text else []
     return [t for t in texts if t and t.strip()]
+
+
+def _validated_task_list(texts):
+    from .tasks.queue import MAX_ITEMS, from_texts
+
+    if len(texts) > MAX_ITEMS:
+        raise ValueError(f"a task list has at most {MAX_ITEMS} tasks")
+    return from_texts(texts)
 
 
 def _print_result(out, result) -> None:
@@ -1620,10 +1628,10 @@ def cmd_run(args) -> int:
     if not (args.voice or args.voice_file or _task_texts(args)):
         print("nothing to do: pass --text or --voice/--voice-file")
         return 2
-    from .tasks.queue import MAX_ITEMS
-
-    if len(_task_texts(args)) > MAX_ITEMS:
-        print(f"a task list has at most {MAX_ITEMS} tasks; nothing was run")
+    try:
+        args._task_list = _validated_task_list(_task_texts(args))
+    except ValueError as exc:
+        print(f"{exc}; nothing was run")
         return 2
     if args.live:
         cfg.dry_run = False

@@ -355,3 +355,27 @@ async def until_frame(s, seq):
             return
         await asyncio.sleep(0.01)
     raise AssertionError(f"frame {seq} never reached the ring")
+
+
+def test_known_split_stream_never_falls_back_to_late_jpeg(monkeypatch):
+    from freefall.capture import ring as mod
+
+    monkeypatch.setattr(mod, "META_GRACE_S", 0)
+
+    async def go():
+        ring = FrameRing()
+        ring.push(Frame(b"", 1, 1, 0, meta={"meta_received": True, "captured": 0}))
+        candidate = ring.push(Frame(b"", 1, 1, 10, meta={"client_ts": 10}))
+        assert await ring.wait_change_after(1, 0.01, client_t=1) is None
+        candidate.meta.update(captured=0.5, meta_received=True)
+        ring.notify()
+        assert await ring.wait_change_after(1, 0, client_t=1) is None
+        fresh = ring.push(Frame(b"", 1, 1, 11))
+        wait = asyncio.create_task(ring.wait_change_after(1, 1, client_t=1))
+        await asyncio.sleep(0)
+        assert not wait.done()
+        fresh.meta.update(captured=2, meta_received=True)
+        ring.notify()
+        assert await wait is fresh
+
+    asyncio.run(go())

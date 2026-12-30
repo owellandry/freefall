@@ -6,6 +6,8 @@ from __future__ import annotations
 import array
 import asyncio
 import os
+import threading
+from collections import deque
 import wave
 from pathlib import Path
 from time import monotonic
@@ -122,19 +124,83 @@ async def wav_chunks(
         yield pcm[i : i + step], rate
 
 
+# At 16 kHz this caps buffered input at 64 kB (2 s), less than a long
+# utterance. Overflow ends the listen instead of replaying old instructions.
+MIC_BACKLOG_S = 2
+
+
+class MicrophoneDiscontinuity(RuntimeError):
+    """The hardware or the listener lost audio; do not splice its two halves."""
+
+
+class _MicBuffer:
+    def __init__(self, rate: int, loop: asyncio.AbstractEventLoop):
+        self._limit = 2 * rate * MIC_BACKLOG_S
+        self._queue: deque[bytes] = deque()
+        self._size = 0
+        self._loop = loop
+        self._lock = threading.Lock()
+        self._waiting: asyncio.Event | None = None
+        self._closed = False
+        self._lost = False
+
+    def put(self, data, *, lost: bool = False) -> None:
+        # Called on the capture thread. Never queue a callback holding PCM:
+        # even while the event loop is blocked, at most one wake is pending.
+        with self._lock:
+            if self._closed or self._lost:
+                return
+            if lost or self._size + len(data) > self._limit:
+                self._lost = True
+                self._queue.clear()
+                self._size = 0
+            elif data:
+                chunk = bytes(data)
+                self._queue.append(chunk)
+                self._size += len(chunk)
+            else:
+                return
+            waiting, self._waiting = self._waiting, None
+            if waiting is not None:
+                self._loop.call_soon_threadsafe(waiting.set)
+
+    async def get(self) -> bytes:
+        while True:
+            with self._lock:
+                if self._lost:
+                    raise MicrophoneDiscontinuity("microphone audio was lost; restart listening and repeat the request")
+                if self._queue:
+                    data = self._queue.popleft()
+                    self._size -= len(data)
+                    return data
+                self._waiting = ready = asyncio.Event()
+            await ready.wait()
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            self._waiting = None
+            self._queue.clear()
+            self._size = 0
+
+
 async def mic_chunks(rate: int = 16000, chunk_ms: int = CHUNK_MS) -> AsyncIterator[tuple[bytes, int]]:
     """Live microphone via sounddevice (pip install 'freefall[voice]')."""
     try:
         import sounddevice as sd
     except ImportError as exc:  # pragma: no cover - optional
         raise RuntimeError("live mic needs the voice extra: pip install 'freefall[voice]'") from exc
-    loop = asyncio.get_running_loop()
-    q: asyncio.Queue[bytes] = asyncio.Queue()
+    if rate <= 0 or chunk_ms <= 0:
+        raise ValueError("microphone rate and chunk duration must be positive")
+    buffer = _MicBuffer(rate, asyncio.get_running_loop())
 
-    def cb(indata, frames, t, status):  # pragma: no cover - needs hardware
-        loop.call_soon_threadsafe(q.put_nowait, bytes(indata))
+    def cb(indata, frames, t, status):
+        buffer.put(indata, lost=bool(getattr(status, "input_overflow", False)))
 
-    blocksize = rate * chunk_ms // 1000
-    with sd.RawInputStream(samplerate=rate, channels=1, dtype="int16", blocksize=blocksize, callback=cb):
-        while True:
-            yield await q.get(), rate
+    blocksize = max(1, rate * chunk_ms // 1000)
+    try:
+        with sd.RawInputStream(samplerate=rate, channels=1, dtype="int16", blocksize=blocksize, callback=cb):
+            while True:
+                yield await buffer.get(), rate
+    finally:
+        buffer.close()

@@ -360,9 +360,26 @@ def table(base: dict, head: dict | None = None, names: tuple[str, str] = ("basel
     return "\n".join(lines)
 
 
+def trial_gaps(base: dict, head: dict) -> list[str]:
+    """Only compare runs that attempted the same tasks and all reached their goal."""
+    out = []
+    before, after = base.get("tasks", {}), head.get("tasks", {})
+    if not before or set(before) != set(after):
+        out.append("task sets are empty or differ between the reference and candidate")
+    for name in sorted(before.keys() | after.keys()):
+        left, right = before.get(name, {}), after.get(name, {})
+        n, m = left.get("runs", 0), right.get("runs", 0)
+        if n <= 0 or m != n:
+            out.append(f"{name}: {m} candidate runs vs {n} reference runs; need equal positive samples")
+        for side, task in (("reference", left), ("candidate", right)):
+            if task.get("ok") != task.get("runs") or not task:
+                out.append(f"{name}: {side} succeeded {task.get('ok', 0)}/{task.get('runs', 0)} times")
+    return out
+
+
 def faster(base: dict, head: dict) -> list[str]:
     """What keeps `head` from passing the release gate against `base`; empty when it passes."""
-    out = []
+    out = trial_gaps(base["summary"], head["summary"])
     for q in ("p50", "p95"):
         b, h = base["summary"]["step_ms"][q], head["summary"]["step_ms"][q]
         if h is None or b is None or not h < b:
@@ -402,6 +419,10 @@ def alternate_verdict(data: dict) -> dict:
     known = [r for r in ref_rounds if r is not None]
     spread = max(known) - min(known) if known else None
     gaps = faster(data["pooled"]["ref"], data["pooled"]["head"])
+    if rounds < 2 or rounds != len(head_rounds):
+        gaps.append("need the same two or more rounds on both sides")
+    for i, (ref, head) in enumerate(zip(data["per_round"]["ref"], data["per_round"]["head"]), start=1):
+        gaps.extend(f"round {i}: {reason}" for reason in trial_gaps(ref, head))
     if wins < rounds - 1:
         gaps.append(f"per step p50: this checkout is faster in {wins} of {rounds} rounds, want {rounds - 1} or more")
     if gap is None or spread is None or not gap > spread:

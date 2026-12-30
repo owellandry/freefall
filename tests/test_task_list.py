@@ -1151,3 +1151,23 @@ def test_cli_does_nothing_for_a_checklist_with_every_item_checked(monkeypatch, t
     rc, titles, planner, out = cli_run(monkeypatch, tmp_path, ["- [x] a\n- [X] b"], ['done "x"\n'], capsys)
     assert rc == 2 and titles == [] and planner.calls == []
     assert queue.ALL_CHECKED in out
+
+
+def _numbered(n):
+    return "\n".join(f"{i}. note {i}" for i in range(1, n + 1))
+
+
+def test_aggregate_open_task_limit_preserves_order_policy_and_checked_items():
+    listed = queue.from_texts([_numbered(10), "- [x] already done\n" + _numbered(10), "keep going if one fails"])
+    assert listed.items == [f"note {i}" for i in range(1, 11)] * 2
+    assert listed.checked == ["already done"] and listed.keep_going
+
+
+@pytest.mark.parametrize("n", [10, 11])
+def test_aggregate_open_task_limit_rejects_before_start(monkeypatch, capsys, n):
+    texts = [_numbered(11), _numbered(n)]
+    with pytest.raises(ValueError, match="at most 20"):
+        queue.from_texts(texts)
+    monkeypatch.setattr(cli, "_run_async", lambda *_: pytest.fail("started a session"))
+    assert cli.main(["run", "--no-tap", "--text", texts[0], "--text", texts[1]]) == 2
+    assert "at most 20 tasks; nothing was run" in capsys.readouterr().out

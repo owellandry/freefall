@@ -250,3 +250,35 @@ def test_a_clear_lead_in_all_rounds_but_one_passes(lat):
     data = rounds_data(lat, (2000, 2050, 1980, 2020), (1500, 1520, 2040, 1490))
     v = lat.alternate_verdict(data)
     assert v["rounds_faster"] == 3 and v["gap_ms"] > v["spread_ms"] and v["gaps"] == []
+
+
+@pytest.mark.parametrize("fault", ["incorrect", "missing", "unpaired", "reference"])
+def test_fast_candidate_cannot_pass_on_missing_or_incorrect_trials(lat, fault):
+    left = raw(step_ms=(2000,), action=900)
+    right = raw(step_ms=(1200,), action=900)
+    trials = right["loop"]["results"]
+    if fault == "missing":
+        trials.pop("a")
+    elif fault == "unpaired":
+        trials["b"].pop()
+    else:
+        for rows in (left["loop"]["results"] if fault == "reference" else trials).values():
+            for row in rows:
+                row["ok"] = False
+    base, head = lat.file_for("base", "x", left, 20), lat.file_for("head", "y", right, 20)
+    if fault == "incorrect":
+        assert head["summary"]["success"] == "0/60"
+    assert lat.faster(base, head)
+    data = rounds_data(lat, [2000, 2000], [1200, 1200])
+    data.update(pooled={"ref": base, "head": head})
+    assert lat.alternate_verdict(data)["gaps"]
+
+
+def test_alternating_rounds_must_be_paired_not_just_the_pooled_total(lat):
+    data = rounds_data(lat, (2000, 2000), (1200, 1200))
+    assert lat.alternate_verdict(data)["gaps"] == []
+    for delta, round_ in zip((-1, 1), data["per_round"]["head"]):
+        for counter in ("ok", "runs"):
+            round_["tasks"]["a"][counter] += delta
+    gaps = lat.alternate_verdict(data)["gaps"]
+    assert any("round 1" in g for g in gaps) and any("round 2" in g for g in gaps)

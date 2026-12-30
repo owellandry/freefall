@@ -231,6 +231,8 @@ def from_texts(texts: list[str]) -> TaskList:
             keep = keep or sub.keep_going
         else:
             items.append(t.strip())
+        if len(items) > MAX_ITEMS:
+            raise ValueError(f"a task list has at most {MAX_ITEMS} tasks")
     return TaskList(items, keep_going=keep and len(items) > 1, checked=checked)
 
 

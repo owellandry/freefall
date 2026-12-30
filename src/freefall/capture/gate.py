@@ -52,6 +52,9 @@ def diff_score(a: Image.Image | None, b: Image.Image) -> float:
 # 1.5, the Mac client's per-point threshold).
 CELL = 4
 LOCAL_PER_THRESHOLD = 4.0
+# Additional color check, deliberately less sensitive than luminance:
+# a channel's cell average must move by >12 at the default setting.
+COLOR_PER_THRESHOLD = 8.0
 # A small change whose moved pixels fit a text caret (at most CARET_W wide and
 # CARET_H tall) is a caret blink, not the app reacting: no change, as before
 # the local check existed. Typing moves the caret and draws a character, so
@@ -61,7 +64,7 @@ CARET_H = 48
 
 
 def moved_rect(a: Image.Image, b: Image.Image, level: float) -> list[int] | None:
-    """[x, y, w, h] around the pixels of gray `b` that differ from gray `a`
+    """[x, y, w, h] around the pixels of `b` whose channels differ from `a`
     by more than `level`, in their own pixels; None when none does."""
     box = ImageChops.difference(a, b).point(lambda v: 255 if v > level else 0).getbbox()
     return None if box is None else [box[0], box[1], box[2] - box[0], box[3] - box[1]]
@@ -71,7 +74,7 @@ class ChangeGate:
     """Keep a frame when it differs from the last kept frame, or when
     `heartbeat_s` has passed so the model never works from a stale view.
 
-    Three checks, cheapest first. The same size and the same gray pixels,
+    Three checks, cheapest first. The same size and the same RGB pixels,
     byte for byte: no change, nothing more to compute (an idle screen). A new
     size is always a change. The mean difference of a
     small thumbnail reaching `threshold`: a broad change (a new page, a
@@ -79,6 +82,7 @@ class ChangeGate:
     character, a label or a checkbox that the thumbnail's mean averages away,
     which would leave the model on the old picture until the heartbeat. A
     small change that only a text caret's blink explains is no change.
+    An additional RGB-cell check catches equal-luminance color transitions.
 
     After each check, `rect` is the changed area in the frame's pixels, as
     the Mac client reports it (a frame's meta `changed_rect`): [] when
@@ -88,24 +92,31 @@ class ChangeGate:
     def __init__(self, threshold: float = 1.5, heartbeat_s: float = 2.0):
         self.threshold = threshold
         self.heartbeat_s = heartbeat_s
+        self.reset()
+
+    def reset(self) -> None:
+        """Forget the observation baseline when starting a new capture generation."""
         self.last_thumb: Image.Image | None = None
         self.last_kept_t: float | None = None
         self.rect: list[int] = []
         self._last_gray: Image.Image | None = None
         self._last_bytes: bytes | None = None
+        self._last_color_cells: Image.Image | None = None
         self._last_cells: Image.Image | None = None
 
     def check(self, img: Image.Image, t: float) -> tuple[bool, bool, float]:
         """Return (keep, changed, score); score is the thumbnail's mean difference."""
-        gray = img.convert("L")
-        raw = gray.tobytes()
+        rgb = img if img.mode == "RGB" else img.convert("RGB")
+        raw = rgb.tobytes()
+        color_cells: Image.Image | None = None
         th: Image.Image | None = None
         cells: Image.Image | None = None
         rect: list[int] = []
-        same_size = self._last_gray is not None and self._last_gray.size == gray.size
+        same_size = self._last_gray is not None and self._last_gray.size == rgb.size
         if same_size and self.threshold > 0 and raw == self._last_bytes:
             score, changed = 0.0, False
         else:
+            gray = rgb.convert("L")
             th = gray.resize(THUMB, Image.Resampling.BILINEAR)
             score = diff_score(self.last_thumb, th)
             # A new size always counts, even when the thumbnails match (one
@@ -113,25 +124,44 @@ class ChangeGate:
             # so the next frame's cell check runs at the new size.
             changed = score >= self.threshold or not same_size
             local = LOCAL_PER_THRESHOLD * self.threshold
-            if changed:
-                full = [0, 0, gray.width, gray.height]
-                if not same_size:
-                    rect = full
-                else:  # threshold 0 keeps every frame: an identical one still has no area
-                    rect = moved_rect(self._last_gray, gray, local) or ([] if raw == self._last_bytes else full)
-            elif same_size:
-                if self._last_cells is None:
-                    self._last_cells = self._last_gray.reduce(CELL)
-                cells = gray.reduce(CELL)
-                if ImageChops.difference(self._last_cells, cells).getextrema()[1] > local:
-                    r = moved_rect(self._last_gray, gray, local)
-                    caret = r is not None and r[2] <= CARET_W and r[3] <= CARET_H
-                    changed = not caret
-                    rect = r or []
+            full = [0, 0, gray.width, gray.height]
+            if not same_size:
+                rect = full
+            elif raw != self._last_bytes:
+                r = moved_rect(self._last_gray, gray, local) if changed else None
+                if not changed:
+                    if self._last_cells is None:
+                        self._last_cells = self._last_gray.reduce(CELL)
+                    cells = gray.reduce(CELL)
+                    if ImageChops.difference(self._last_cells, cells).getextrema()[1] > local:
+                        r = moved_rect(self._last_gray, gray, local)
+                if r != full:
+                    # Equal luminance need not mean equal color. Check small
+                    # averages first; build a full RGB difference only if needed.
+                    color_cells = rgb.reduce(CELL)
+                    previous = None
+                    if self._last_color_cells is None:
+                        previous = Image.frombytes("RGB", rgb.size, self._last_bytes)
+                        self._last_color_cells = previous.reduce(CELL)
+                    color_level = COLOR_PER_THRESHOLD * self.threshold
+                    diffs = ImageChops.difference(self._last_color_cells, color_cells).getextrema()
+                    if any(high > color_level for _, high in diffs):
+                        if previous is None:
+                            previous = Image.frombytes("RGB", rgb.size, self._last_bytes)
+                        c = moved_rect(previous, rgb, color_level)
+                        if r and c:
+                            x, y = min(r[0], c[0]), min(r[1], c[1])
+                            r = [x, y, max(r[0] + r[2], c[0] + c[2]) - x, max(r[1] + r[3], c[1] + c[3]) - y]
+                        else:
+                            r = r or c
+                caret = r is not None and r[2] <= CARET_W and r[3] <= CARET_H
+                changed = changed or (r is not None and not caret)
+                rect = r or (full if changed else [])
         heartbeat = self.last_kept_t is None or (t - self.last_kept_t) >= self.heartbeat_s
         keep = changed or heartbeat
         if keep:
             if th is not None:  # an identical frame keeps the baseline it already matches
+                self._last_color_cells = color_cells
                 self.last_thumb = th
                 self._last_gray, self._last_bytes, self._last_cells = gray, raw, cells
             self.last_kept_t = t

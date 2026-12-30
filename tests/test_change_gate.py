@@ -214,3 +214,37 @@ def test_the_gate_benchmark_scores_every_labeled_pair_right():
     v = bench.verdicts(pairs)
     assert v["scored"] == 8 and v["wrong"] == 0, v
     assert set(bench.check_ms(pairs)) == {"idle", "small change", "broad change"}
+
+
+@pytest.mark.parametrize("box", [None, (8, 12, 24, 24)])
+def test_equal_luminance_color_change_is_a_new_observation(box):
+    from io import BytesIO
+
+    from freefall.capture.capturer import Capturer
+    from freefall.clock import SessionClock
+
+    red, green = (255, 0, 0), (0, 130, 0)
+    backend = _Backend(Image.new("RGB", (64, 64), red))
+    original = backend.img.copy()
+    cap = Capturer(backend, None, SessionClock())
+    first = cap.capture_once()
+    # Also handle a backend that reuses and mutates the very same PIL object.
+    backend.img.paste(green, box or (0, 0, 64, 64))
+    assert backend.img.convert("L").tobytes() == original.convert("L").tobytes()
+    changed = cap.capture_once()
+    assert changed.changed and changed.jpeg != first.jpeg and "verified_t" not in first.meta
+    assert changed.meta["changed_rect"] == ([8, 12, 16, 12] if box else [0, 0, 64, 64])
+    assert Image.open(BytesIO(changed.jpeg)).convert("RGB").getpixel((16, 16))[1] > 100
+    assert cap.capture_once() is None and "verified_t" in changed.meta
+
+
+def test_color_aware_gate_idle_and_full_luminance_fast_paths(monkeypatch):
+    g = ChangeGate()
+    frame = Image.new("RGB", (640, 400), "white")
+    g.check(frame, 0)
+    # Algorithmic guard independent of CPU, other tests or machine load:
+    # identical frames and full-screen luma changes need no RGB cell/diff pass.
+    monkeypatch.setattr(Image.Image, "reduce", lambda *_: pytest.fail("unnecessary cell pass"))
+    assert g.check(frame.copy(), 0.5)[:2] == (False, False)
+    assert g.check(Image.new("RGB", frame.size, "black"), 0.6)[:2] == (True, True)
+    assert g.rect == [0, 0, *frame.size]

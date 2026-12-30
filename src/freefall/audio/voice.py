@@ -11,6 +11,7 @@ and addressed to the agent with each probability >= `act_threshold`,
 from __future__ import annotations
 
 import asyncio
+import inspect
 import re
 import time
 from dataclasses import dataclass, field
@@ -182,7 +183,7 @@ class VoicePipeline:
         if cb is None:
             return
         r = cb(text)
-        if asyncio.iscoroutine(r):
+        if inspect.isawaitable(r):
             await r
 
     async def run(self, chunks: AsyncIterator[tuple[bytes, int]]) -> list[VoiceEvent]:

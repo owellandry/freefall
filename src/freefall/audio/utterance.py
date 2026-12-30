@@ -91,6 +91,7 @@ _TAG_WORDS = frozenset(
         "笑い",
     }
 )
+_TAG_PHRASES = {"blank audio", "upbeat music", "background music", "background noise", "music playing"}
 _WORD = re.compile(r"[^\W_]+")  # a word, and BLANK_AUDIO as two
 
 
@@ -100,7 +101,8 @@ def _drop_tag(m: re.Match) -> str:
     words = _WORD.findall(text)
     if not words or any(ch.isdigit() for ch in text):
         return " " if not words else text
-    return " " if any(w.lower() in _TAG_WORDS for w in words) else text
+    phrase = " ".join(w.casefold() for w in words)
+    return " " if phrase in _TAG_WORDS or phrase in _TAG_PHRASES else text
 
 
 def clean_transcript(text: str) -> str:

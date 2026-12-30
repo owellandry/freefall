@@ -170,9 +170,8 @@ class FrameRing:
 
         Clients send a frame's JPEG before its `media.frame.meta`. With
         `client_t`, a frame whose meta has not arrived yet is not judged by its
-        arrival time at once: it waits up to META_GRACE_S for `captured`, so a
-        late frame captured before the input is not taken in that gap. A client
-        that sends no metadata at all only costs that wait."""
+        arrival time at once. A known split stream waits for its own metadata;
+        a stream that has never sent metadata falls back after META_GRACE_S."""
         loop = asyncio.get_running_loop()
         seen: dict[int, float] = {}
         timers: dict[int, asyncio.TimerHandle] = {}
@@ -184,8 +183,12 @@ class FrameRing:
         def shows(f: Frame) -> bool:
             if not (f.changed and shows_after(f, t, client_t)):
                 return False
-            if client_t is None or "captured" in f.meta or f.meta.get("meta_received"):
+            if client_t is None or _finite_time(f.meta.get("captured")) is not None or f.meta.get("meta_received"):
                 return True
+            if self._saw_meta:
+                # A known split stream needs this JPEG's own metadata. Its
+                # reception clock cannot establish when its pixels were taken.
+                return False
             now = loop.time()
             end = seen.setdefault(id(f), now) + META_GRACE_S
             if now >= end:
