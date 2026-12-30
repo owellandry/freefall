@@ -442,6 +442,17 @@ echo 'Explain Rust lifetimes' | freefall opencode --model opencode-go:kimi-k3 --
 echo 'Explain Rust lifetimes' | freefall opencode --model opencode:PROVIDER/MODEL --send-to https://127.0.0.1:4096
 ```
 
+### Virtual desktop test
+
+Use `--visual-test` instead of stdin to send a generated JPEG, the Freefall system prompt and a fixed task to the selected service. This can consume quota. Run Server tests only on an isolated, dedicated 2.7.0 instance with the `freefall-planner` agent and the HTTPS setup below. Never attach a personal session. Choose an exact enabled vision model from `freefall models --provider opencode --vision`.
+
+```sh
+freefall opencode --visual-test --model opencode-go:kimi-k3 --send-to go
+freefall opencode --visual-test --model opencode:PROVIDER/MODEL --send-to https://127.0.0.1:4096
+```
+
+The brain gets one turn to click a randomly positioned blue square on an 800×480 virtual screen. Freefall parses the answer, applies its safety gate and checks the mouse events on a scaled display with a negative origin. No system capture or OS input backend is opened. A pass verifies one visual action only. Server uses a disposable V2 generation session, with a combined prompt and a token check after generation. Go uses separate roles and a requested token ceiling. Neither route enables live Drive, MCP, or automatic fallback.
+
 ## OpenCode V2: diagnostics, not desktop control
 
 Development roadmap and verified progress: [implementation plan](docs/FREEFALL-OPENCODE-ROADMAP-AUDITORIA.md) · [dev status](docs/OPENCODE-DEV-STATUS.md).
@@ -466,7 +477,7 @@ Maintainers: with a local copy of [the exact upstream OpenAPI file](https://gith
 | `gemini-live:<model>` | Gemini Live API (audio and frames in) |
 | `gemini-computer-use:<model>` | Gemini Computer Use, actions converted to commands |
 | `openrouter:<model id>` | any model on OpenRouter, e.g. `openrouter:openai/gpt-6.1-terra` (default), or Claude Fable 5.2, Claude Opus 5.6, GPT-6.3 Astra, GPT-6 Luna |
-| `opencode:<providerID>/<selectable-id>` | V2.7.0 metadata and offline fixtures only; **not a live planner** |
+| `opencode:<providerID>/<selectable-id>` | V2.7.0 metadata, text and virtual desktop evaluation; **not a live planner** |
 | `deepseek:<model>` | DeepSeek Chat Completions, streamed with thinking off, e.g. `deepseek:deepseek-flash` (`deepseek-v4-pro` cannot read images) |
 | `ollama:<model>`, `lmstudio:<model>`, `vllm:<model>`, `openai-compatible:<model>` | local or self-hosted servers |
 | `chatgpt:` or `chatgpt:<model>` | your ChatGPT plan, no API key: runs the Codex CLI you installed and signed in with (`codex login`), locked down (no shell, apps, web search or MCP servers, read-only, ephemeral) to one tool that returns command lines. In the app: Settings > Models > Use my ChatGPT plan |

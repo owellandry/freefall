@@ -1,6 +1,6 @@
-"""Concrete V2 session wire client. Only a synthetic transport can construct it.
+"""V2 generation and mock-only streaming.
 
-Do not substitute a real transport here: a version string, model listing,
+A version string, model listing,
 "deny" permissions and even a successful fixture cannot attest OS isolation.
 The API accepts an image and user text, NOT arbitrary system/history roles or
 a max-output-token constraint. Neither path is a Freefall Drive provider.
@@ -21,27 +21,28 @@ import httpx
 from ..catalog import CatalogError
 from ..config import ConfigError, parse_opencode_spec
 from .base import StreamTiming
-from .opencode import BLOCKED, _models, validate_info
+from .opencode import BLOCKED, MAX_METADATA, _models, validate_info
 from .opencode_events import MAX_FRAME, MAX_TEXT, Turn, events, invalid
 
 
 @asynccontextmanager
-async def _bounded_turn():
+async def _bounded_turn(seconds=8):
     try:
-        async with asyncio.timeout(8):
+        async with asyncio.timeout(seconds):
             yield
     except (httpx.HTTPError, TimeoutError, UnicodeError, RecursionError):
         raise invalid() from None
 
 
-class FixtureSession:
+class _GenerationSession:
     supports_ax_history = False
+    request_timeout = 25
+    turn_timeout = 30
 
-    def __init__(self, spec: str, transport: httpx.MockTransport):
-        if type(transport) is not httpx.MockTransport:
-            raise ConfigError(BLOCKED)
+    def __init__(self, spec, origin, auth, verify, transport):
         provider, model = parse_opencode_spec(spec)
         self.model = {"providerID": provider, "id": model}
+        self.origin, self.auth, self.verify = origin, auth, verify
         self.transport = transport
         self.timing = StreamTiming()
 
@@ -50,9 +51,10 @@ class FixtureSession:
         async with client.stream(method, path, json=body) as resp:
             if resp.status_code != status or resp.headers.get("content-encoding", "identity") != "identity":
                 raise invalid()
+            limit = MAX_METADATA if path == "/api/model" else MAX_FRAME
             buf = bytearray()
             async for chunk in resp.aiter_bytes():
-                if len(buf) + len(chunk) > MAX_FRAME:
+                if len(buf) + len(chunk) > limit:
                     raise invalid()
                 buf.extend(chunk)
             if status == 204:
@@ -68,11 +70,13 @@ class FixtureSession:
     @asynccontextmanager
     async def _session(self):
         async with httpx.AsyncClient(
-            base_url="http://127.0.0.1:4096",
+            base_url=self.origin,
+            auth=self.auth,
+            verify=self.verify,
             transport=self.transport,
             trust_env=False,
             follow_redirects=False,
-            timeout=3,
+            timeout=self.request_timeout,
             headers={"accept-encoding": "identity"},
         ) as client:
             try:
@@ -143,14 +147,14 @@ class FixtureSession:
             )
         return files
 
-    async def generate(self, jpeg: bytes | Sequence[bytes]) -> str:
+    async def _generate(self, jpeg: bytes | Sequence[bytes], prompt: str) -> str:
         attachment = self._files(jpeg)
-        async with _bounded_turn(), self._session() as (client, path, _):
+        async with _bounded_turn(self.turn_timeout), self._session() as (client, path, _):
             result = await self._json(
                 client,
                 "POST",
                 path + "/generate",
-                {"prompt": "Name the marker colors in input image order.", "files": attachment},
+                {"prompt": prompt, "files": attachment},
             )
             data = result.get("data")
             if not isinstance(data, dict):
@@ -176,7 +180,22 @@ class FixtureSession:
                 )
             ):
                 raise invalid()
+            self.timing.input_tokens = tokens["input"]
+            self.timing.output_tokens = tokens["output"]
             return text
+
+
+class FixtureSession(_GenerationSession):
+    request_timeout = 3
+    turn_timeout = 8
+
+    def __init__(self, spec: str, transport: httpx.MockTransport):
+        if type(transport) is not httpx.MockTransport:
+            raise ConfigError(BLOCKED)
+        super().__init__(spec, "http://127.0.0.1:4096", None, True, transport)
+
+    async def generate(self, jpeg: bytes | Sequence[bytes]) -> str:
+        return await self._generate(jpeg, "Name the marker colors in input image order.")
 
     async def stream(self, jpeg: bytes | Sequence[bytes]):
         """One POST; no implicit retry, resume or duplicate terminal snapshot emission."""

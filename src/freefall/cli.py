@@ -967,6 +967,22 @@ def cmd_opencode(args) -> int:
     from .providers.base import ProviderError
     from .providers.opencode_text import MAX_PROMPT, ask
 
+    if args.visual_test:
+        from .opencode_desktop import evaluate
+        from .providers.opencode_vision import GoPlanner, ServerPlanner
+
+        try:
+            if args.model.startswith("opencode-go:"):
+                planner = GoPlanner(args.model, args.send_to)
+            else:
+                planner = ServerPlanner(args.model, load_config(args.config), args.send_to)
+            passed = asyncio.run(evaluate(planner))
+        except (ProviderError, CatalogError, ConfigError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        print("Virtual desktop click passed." if passed else "Virtual desktop test failed.")
+        return 0 if passed else 1
+
     try:
         prompt = sys.stdin.buffer.read(MAX_PROMPT + 1).decode("utf-8")
         cfg = Config() if args.model.startswith("opencode-go:") else load_config(args.config)
@@ -1940,6 +1956,11 @@ def build_parser() -> argparse.ArgumentParser:
     oc.add_argument("--model", required=True, help="opencode:<provider>/<id> or opencode-go:<id>")
     oc.add_argument("--send-to", required=True, help="go or exact server HTTPS origin. May use cloud quota")
     oc.add_argument("--config", help="Freefall config file for OpenCode Server")
+    oc.add_argument(
+        "--visual-test",
+        action="store_true",
+        help="send a generated image and fixed task for one potentially billable virtual desktop test",
+    )
     oc.set_defaults(func=cmd_opencode)
 
     d = sub.add_parser("doctor", help="check permissions, keys and providers")

@@ -140,7 +140,7 @@ def keep_local(cfg: Config) -> list[str]:
     named (config file, FREEFALL_* variable or flag, `cfg.named`) keeps
     what they named. Changes `cfg`; returns what it changed, in plain words.
     """
-    if split_spec(cfg.provider)[0] == "opencode":
+    if split_spec(cfg.provider)[0] in {"opencode", "opencode-go"}:
         return keep_unnamed_local(cfg, "OpenCode does not authorize other hosted services")
     if not is_local("provider", cfg.provider, cfg):
         return []
@@ -183,7 +183,7 @@ def _opencode_leaves(spec: object) -> tuple[str, ...]:
     for leaf in rest.split("|") if vendor == "split" else (spec,):
         kind, model = split_spec(leaf)
         route = model if kind == "structured" else leaf.strip()
-        if split_spec(route)[0] == "opencode":
+        if split_spec(route)[0] in {"opencode", "opencode-go"}:
             found.append(route)
     return tuple(found)
 
@@ -244,6 +244,8 @@ def check(kind: str, spec: object, cfg: Config) -> str:
             parse_specs(rest)
         # Even an explicit '*' cannot turn an incomplete selector into a route.
         for leaf in leaves:
+            if split_spec(leaf)[0] == "opencode-go":
+                raise OpenCodeNotQualified("OpenCode Go is limited to standalone requests and virtual tests")
             parse_opencode_spec(leaf)
     allowed = [s for s in configured(kind, cfg) if isinstance(s, str) and s.strip()]
     if any(_same(spec, a) for a in allowed) or is_local(kind, spec, cfg):

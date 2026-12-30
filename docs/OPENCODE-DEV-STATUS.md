@@ -61,3 +61,9 @@ No API keys, model transcripts, real user captures, external inference, publishi
 ## FF-14 development decision — standalone text only
 
 Keep Go separate from V2 and the planner. Explicit per-call destination, fixed Go Chat Completions endpoint and independent key, or authenticated loopback V2 experimental stateless text generation after model validation. The text command sends only manually supplied input. No Drive qualification. Four mock routing tests and the offline vision fixture passed. Live endpoints, desktop and full CI unverified.
+
+## Visual evaluation on feat/opencode-server-go
+
+The standalone visual test adds two experimental Provider implementations connected to Brain, SafetyGate and an in-memory Executor. It supersedes the metadata-only description above for this explicit generated task. Live desktop routes remain closed. Go evaluation targets kimi-k3 only. Server uses /generate, never /prompt on a real connection. The combined V2 prompt cannot preserve system role isolation and post-generation token checks cannot cap upstream billing.
+
+Linux Python 3.12: 165 passed across test_opencode_contract, test_opencode_text, test_opencode_vision, test_commands and test_brain (6 subtests, one dependency warning). 100 additional randomized HTTP mock runs passed, 50 per route. Offline CLI fixture and Ruff checks passed. No real credentials, authenticated server, native desktop, live model, full CI or OS isolation certification. This is not release qualification.
