@@ -91,3 +91,7 @@ Live Go on Linux completed seven actions with synthetic images and an in-memory 
 ## CLI environment loading
 
 The CLI loads API keys and FREEFALL_ settings before argument parsing and redaction setup. Existing environment entries win. Targeted Python checks: 86 passed, native Windows test skipped. No credentials or network inference used.
+
+## Interactive launcher
+
+Run `freefall app` from the editable install with Tk enabled. Go defaults to independent text questions. Desktop preview and control delegate to the normal run CLI with an explicitly entered qualified visual provider and local decider. Keep PowerShell open for consent and results. OpenCode desktop restrictions still apply. Linux Tk 8.6 smoke test with simulated reply passed. Native Windows UI unverified.

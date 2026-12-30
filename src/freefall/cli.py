@@ -1933,6 +1933,11 @@ def build_parser() -> argparse.ArgumentParser:
         )
         sp.add_argument("--capture-backend", default="auto", choices=["auto", "sck", "mss"])
 
+    from .app import launch
+
+    app = sub.add_parser("app", help="open the interactive Freefall launcher")
+    app.set_defaults(func=launch)
+
     r = sub.add_parser("run", help="run the agent loop")
     common(r)
     r.add_argument("--provider", help="vendor:model, e.g. openrouter:openai/gpt-6.1-terra")
