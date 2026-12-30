@@ -15,7 +15,15 @@ from .base import ProviderError
 from .opencode import MAX_METADATA, _connection, _models, validate_info
 
 GO = "https://opencode.ai/inference/go/openai/v1/chat/completions"
+DEFAULT_GO = "opencode-go:deepseek-v4.1-flash"
 MAX_PROMPT = 32768
+
+
+def go_model(spec: str, target: str) -> str:
+    vendor, _, model = spec.partition(":")
+    if vendor != "opencode-go" or target != "go" or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,191}", model):
+        raise ConfigError("Expected opencode-go:<model> and --send-to go")
+    return model
 
 
 def _request(client, method, url, body=None):
@@ -44,9 +52,7 @@ def ask(spec: str, prompt: str, consent: str, config: Config, *, transport=None)
     go = spec.startswith("opencode-go:")
     auth, verify = None, True
     if go:
-        model = spec.partition(":")[2]
-        if consent != "go" or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,191}", model):
-            raise ConfigError("Expected opencode-go:<model> and --send-to go")
+        model = go_model(spec, consent)
         key = os.getenv("OPENCODE_GO_API_KEY", "")
         if not key or not key.isascii() or not key.isprintable() or " " in key:
             raise ConfigError("Set OPENCODE_GO_API_KEY to your Go key")
@@ -58,8 +64,13 @@ def ask(spec: str, prompt: str, consent: str, config: Config, *, transport=None)
             raise ConfigError("Use an authenticated dedicated HTTPS server and --send-to <exact-origin>")
     try:
         with httpx.Client(
-            headers=headers, auth=auth, verify=verify, timeout=60, trust_env=False,
-            follow_redirects=False, transport=transport,
+            headers=headers,
+            auth=auth,
+            verify=verify,
+            timeout=60,
+            trust_env=False,
+            follow_redirects=False,
+            transport=transport,
         ) as client:
             if go:
                 body = {"model": model, "messages": [{"role": "user", "content": prompt}], "max_tokens": 2048}

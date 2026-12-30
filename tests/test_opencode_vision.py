@@ -9,6 +9,7 @@ from unittest.mock import patch
 import httpx
 from PIL import Image
 
+from freefall.cli import build_parser
 from freefall.config import Config, ConfigError
 from freefall.opencode_desktop import evaluate
 from freefall.providers.base import Provider, ProviderError
@@ -120,6 +121,28 @@ class VisualTests(unittest.IsolatedAsyncioTestCase):
 
             with self.subTest(failure=failure), self.assertRaises(ProviderError):
                 await self.plan(GoPlanner(KIMI, "go", transport=httpx.MockTransport(handle)))
+
+    async def test_go_default_and_override(self):
+        parser = build_parser()
+        argv = ["opencode", "--send-to", "go", "--visual-test"]
+        self.assertEqual(parser.parse_args(argv).model, "opencode-go:deepseek-v4.1-flash")
+        selected = "opencode-go:another-model-1.2"
+        self.assertEqual(parser.parse_args(argv + ["--model", selected]).model, selected)
+
+        def handle(req):
+            body = json.loads(req.content)
+            plan = reply(click(body["messages"][1]["content"][1]["image_url"]["url"]))
+            plan["model"] = body["model"]
+            return httpx.Response(200, json=plan)
+
+        for spec in (parser.parse_args(argv).model, selected):
+            planner = GoPlanner(spec, "go", transport=httpx.MockTransport(handle))
+            self.assertTrue(await evaluate(planner))
+
+    def test_invalid_models(self):
+        for spec in ("opencode-go:", "opencode-go:wrong id", "opencode-go:../model", "other:kimi-k3"):
+            with self.assertRaises(ConfigError):
+                GoPlanner(spec, "go")
 
     def test_no_live_or_implicit_destination(self):
         for route in (SPEC, KIMI, "structured:" + KIMI, "split:local|" + KIMI):

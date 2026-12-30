@@ -434,11 +434,11 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 
 `freefall opencode` reads one UTF-8 question from standard input (32 KiB maximum). It prints text and exits. Only pipe content you intend to share. No screen, microphone, automatic file collection, action execution, retry or fallback. Both routes can consume quota and retain data.
 
-- **Go** uses a separate `OPENCODE_GO_API_KEY` environment variable. Choose a text model from [Go](https://opencode.ai/docs/console/go/). Each invocation starts a new conversation.
+- **Go** uses a separate `OPENCODE_GO_API_KEY` environment variable. The default for this command is DeepSeek V4.1 Flash 1214 (`opencode-go:deepseek-v4.1-flash`). Override with `--model opencode-go:<id>`. Visual tests require a chat model accepting JPEG input and returning text. Choose a compatible model from [Go](https://opencode.ai/docs/console/go/). Each invocation starts a new conversation.
 - **Server 2.7.0** uses the dedicated HTTPS setup below, including Basic authentication. Match the exact origin with `--send-to`. Choose an enabled chat ID from `freefall models --provider opencode`. The server may forward the question to a cloud provider. Use only a trusted isolated instance.
 
 ```sh
-echo 'Explain Rust lifetimes' | freefall opencode --model opencode-go:kimi-k3 --send-to go
+echo 'Explain Rust lifetimes' | freefall opencode --send-to go
 echo 'Explain Rust lifetimes' | freefall opencode --model opencode:PROVIDER/MODEL --send-to https://127.0.0.1:4096
 ```
 
@@ -447,6 +447,7 @@ echo 'Explain Rust lifetimes' | freefall opencode --model opencode:PROVIDER/MODE
 Use `--visual-test` instead of stdin to send a generated JPEG, the Freefall system prompt and a fixed task to the selected service. This can consume quota. Run Server tests only on an isolated, dedicated 2.7.0 instance with the `freefall-planner` agent and the HTTPS setup below. Never attach a personal session. Choose an exact enabled vision model from `freefall models --provider opencode --vision`.
 
 ```sh
+freefall opencode --visual-test --send-to go
 freefall opencode --visual-test --model opencode-go:kimi-k3 --send-to go
 freefall opencode --visual-test --model opencode:PROVIDER/MODEL --send-to https://127.0.0.1:4096
 ```

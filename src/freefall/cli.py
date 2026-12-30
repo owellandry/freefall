@@ -1952,8 +1952,12 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--quiet", action="store_true", help="hide mapped OS events")
     r.set_defaults(func=cmd_run)
 
+    from .providers.opencode_text import DEFAULT_GO
+
     oc = sub.add_parser("opencode", help="send one coding question from stdin, without desktop access")
-    oc.add_argument("--model", required=True, help="opencode:<provider>/<id> or opencode-go:<id>")
+    oc.add_argument(
+        "--model", default=DEFAULT_GO, help="opencode:<provider>/<id> or opencode-go:<id> (default: %(default)s)"
+    )
     oc.add_argument("--send-to", required=True, help="go or exact server HTTPS origin. May use cloud quota")
     oc.add_argument("--config", help="Freefall config file for OpenCode Server")
     oc.add_argument(

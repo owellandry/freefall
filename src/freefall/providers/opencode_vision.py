@@ -15,7 +15,7 @@ from .base import ProviderError, StreamTiming
 from .opencode import _connection
 from .opencode_events import MAX_TEXT, invalid
 from .opencode_session import _GenerationSession
-from .opencode_text import GO
+from .opencode_text import GO, go_model
 
 
 class _VisualPlanner:
@@ -64,8 +64,7 @@ class ServerPlanner(_VisualPlanner):
 
 class GoPlanner(_VisualPlanner):
     def __init__(self, spec, target, *, transport=None):
-        if target != "go" or spec != "opencode-go:kimi-k3":
-            raise ConfigError("Visual Go evaluation requires opencode-go:kimi-k3 and --send-to go")
+        self.model = go_model(spec, target)
         self._key()
         self.name = spec
         self.transport = transport
@@ -91,7 +90,7 @@ class GoPlanner(_VisualPlanner):
             {"type": "image_url", "image_url": {"url": frame.data_url()}},
         ]
         body = {
-            "model": self.name.partition(":")[2],
+            "model": self.model,
             "max_tokens": limit,
             "messages": [{"role": "system", "content": messages[0].content}, {"role": "user", "content": parts}],
         }
@@ -106,7 +105,7 @@ class GoPlanner(_VisualPlanner):
                         raise invalid()
                     buf.extend(chunk)
         result = json.loads(buf)
-        if "error" in result or result["model"] != "kimi-k3" or len(result["choices"]) != 1:
+        if "error" in result or result["model"] != self.model or len(result["choices"]) != 1:
             raise invalid()
         choice = result["choices"][0]
         msg = choice["message"]

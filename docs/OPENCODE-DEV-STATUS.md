@@ -67,3 +67,9 @@ Keep Go separate from V2 and the planner. Explicit per-call destination, fixed G
 The standalone visual test adds two experimental Provider implementations connected to Brain, SafetyGate and an in-memory Executor. It supersedes the metadata-only description above for this explicit generated task. Live desktop routes remain closed. Go evaluation targets kimi-k3 only. Server uses /generate, never /prompt on a real connection. The combined V2 prompt cannot preserve system role isolation and post-generation token checks cannot cap upstream billing.
 
 Linux Python 3.12: 165 passed across test_opencode_contract, test_opencode_text, test_opencode_vision, test_commands and test_brain (6 subtests, one dependency warning). 100 additional randomized HTTP mock runs passed, 50 per route. Offline CLI fixture and Ruff checks passed. No real credentials, authenticated server, native desktop, live model, full CI or OS isolation certification. This is not release qualification.
+
+## Go model selection and live inference
+
+The standalone command now defaults to opencode-go:deepseek-v4.1-flash (DeepSeek V4.1 Flash 1214). Both modes accept an explicit Go chat ID. The visual route checks the response model against the selected ID. No change to the normal Freefall planner default or Drive qualification.
+
+Live Go through an explicit environment HTTPS test transport: three randomized virtual targets hit with DeepSeek and one with Kimi K3. The Go text adapter also answered a synthetic coding question. No real desktop data. Xorg could not start because AF_UNIX sockets were unavailable. Server inference and native input remain unverified. Five Python test modules passed (167 tests, six subtests, one dependency warning). Ruff passed on changed Python files.
