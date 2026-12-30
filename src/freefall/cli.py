@@ -967,6 +967,19 @@ def cmd_opencode(args) -> int:
     from .providers.base import ProviderError
     from .providers.opencode_text import MAX_PROMPT, ask
 
+    if args.x11_test:
+        from .opencode_x11 import evaluate_x11
+        from .providers.opencode_vision import GoPlanner
+
+        try:
+            planner = GoPlanner(args.model, args.send_to)
+            passed = asyncio.run(evaluate_x11(planner))
+        except (ProviderError, ConfigError, OSError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        print("X11 click verified." if passed else "X11 click failed.")
+        return 0 if passed else 1
+
     if args.visual_test:
         from .opencode_desktop import evaluate
         from .providers.opencode_vision import GoPlanner, ServerPlanner
@@ -1960,7 +1973,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     oc.add_argument("--send-to", required=True, help="go or exact server HTTPS origin. May use cloud quota")
     oc.add_argument("--config", help="Freefall config file for OpenCode Server")
-    oc.add_argument(
+    modes = oc.add_mutually_exclusive_group()
+    modes.add_argument(
+        "--x11-test", action="store_true", help="send a test window to Go and click it on a dedicated empty X11 display"
+    )
+    modes.add_argument(
         "--visual-test",
         action="store_true",
         help="send a generated image and fixed task for one potentially billable virtual desktop test",

@@ -73,3 +73,9 @@ Linux Python 3.12: 165 passed across test_opencode_contract, test_opencode_text,
 The standalone command now defaults to opencode-go:deepseek-v4.1-flash (DeepSeek V4.1 Flash 1214). Both modes accept an explicit Go chat ID. The visual route checks the response model against the selected ID. No change to the normal Freefall planner default or Drive qualification.
 
 Live Go through an explicit environment HTTPS test transport: three randomized virtual targets hit with DeepSeek and one with Kimi K3. The Go text adapter also answered a synthetic coding question. No real desktop data. Xorg could not start because AF_UNIX sockets were unavailable. Server inference and native input remain unverified. Five Python test modules passed (167 tests, six subtests, one dependency warning). Ruff passed on changed Python files.
+
+## Dedicated X11 live input check
+
+Install python-xlib and use an empty isolated 24-bit Xorg display with XTEST and no personal applications. With DISPLAY and XAUTHORITY set, run `freefall opencode --send-to go --x11-test`. This sends one test window JPEG and the planner context to Go and injects one left click on the disposable display. It moves the pointer. Do not use a shared display. For offline regression use `FREEFALL_TEST_X11=1 pytest tests/test_opencode_x11.py` separately from other live tests.
+
+DeepSeek V4.1 Flash 1214 via Go, explicit environment HTTPS transport, Xorg dummy driver with authenticated TCP in an isolated environment: three randomized targets hit, paired XTEST events and green pixel verified. The dedicated X11 regression passed separately, as did the other 167 tests. No general Drive qualification, user desktop, native Windows/macOS or OpenCode Server live operation.
