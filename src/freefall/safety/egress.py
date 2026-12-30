@@ -26,7 +26,7 @@ from __future__ import annotations
 
 from urllib.parse import urlsplit
 
-from ..config import Config, _is_loopback, split_spec
+from ..config import Config, ConfigError, _is_loopback, split_spec
 
 # Deciders that never call out: the offline keyword check and the test fake.
 OFFLINE_DECIDERS = frozenset({"local", "heuristic", "none", "fake"})
@@ -55,6 +55,14 @@ def is_local(kind: str, spec: str, cfg: Config) -> bool:
         return False
     vendor, rest = split_spec(spec)
     if kind == "decider":
+        if vendor == "split":
+            from ..decide.split import parse_specs
+
+            try:
+                parts = parse_specs(rest)
+            except ConfigError:
+                return False
+            return all(is_local("decider", half, cfg) for half in parts)
         if vendor in OFFLINE_DECIDERS:
             return True
         if vendor == "structured":  # structured:<provider spec>
@@ -132,6 +140,8 @@ def keep_local(cfg: Config) -> list[str]:
     named (config file, FREEFALL_* variable or flag, `cfg.named`) keeps
     what they named. Changes `cfg`; returns what it changed, in plain words.
     """
+    if split_spec(cfg.provider)[0] == "opencode":
+        return keep_unnamed_local(cfg, "OpenCode does not authorize other hosted services")
     if not is_local("provider", cfg.provider, cfg):
         return []
     return keep_unnamed_local(
@@ -164,9 +174,40 @@ def keep_unnamed_local(cfg: Config, why: str, voice_hint: str = "--stt parakeet:
     return notes
 
 
+def _opencode_leaves(spec: object) -> tuple[str, ...]:
+    """Look through the one split and one structured layer the registry supports."""
+    if not isinstance(spec, str):
+        return ()
+    vendor, rest = split_spec(spec)
+    found = []
+    for leaf in rest.split("|") if vendor == "split" else (spec,):
+        kind, model = split_spec(leaf)
+        route = model if kind == "structured" else leaf.strip()
+        if split_spec(route)[0] == "opencode":
+            found.append(route)
+    return tuple(found)
+
+
+def uses_opencode(spec: object) -> bool:
+    return bool(_opencode_leaves(spec))
+
+
+class OpenCodeNotQualified(ConfigError):
+    """The diagnostic backend has not been qualified for desktop data."""
+
+
+def require_qualified_routes(*specs: object) -> None:
+    if any(uses_opencode(spec) for spec in specs):
+        raise OpenCodeNotQualified("OpenCode is diagnostic-only; screen capture and desktop tasks are disabled")
+
+
 def _same(spec: str, allowed: str) -> bool:
     if allowed.strip() == "*":
         return True
+    if uses_opencode(spec):
+        # No vendor-wide or wrapper-wide approval for an unverified upstream.
+        # Exact identifiers are case sensitive.
+        return spec == allowed.strip() and split_spec(spec)[1] != ""
     if _ollama_cloud(spec):
         # A bare vendor entry (`ollama`) is about a server the user runs: it
         # never lets a caller pick a model that server sends off this computer.
@@ -193,6 +234,17 @@ def check(kind: str, spec: object, cfg: Config) -> str:
     if not isinstance(spec, str) or not spec.strip() or len(spec) > 256:
         raise ValueError(f"invalid {kind}")
     spec = spec.strip()
+    if leaves := _opencode_leaves(spec):
+        from ..config import parse_opencode_spec
+
+        vendor, rest = split_spec(spec)
+        if vendor == "split":
+            from ..decide.split import parse_specs
+
+            parse_specs(rest)
+        # Even an explicit '*' cannot turn an incomplete selector into a route.
+        for leaf in leaves:
+            parse_opencode_spec(leaf)
     allowed = [s for s in configured(kind, cfg) if isinstance(s, str) and s.strip()]
     if any(_same(spec, a) for a in allowed) or is_local(kind, spec, cfg):
         return spec

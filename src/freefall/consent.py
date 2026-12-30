@@ -3,26 +3,28 @@
 Before `freefall run` captures or sends any real screenshot to a model, the user sees
 plainly that Freefall shares the whole screen (not just one page or window) and
 must explicitly confirm to keep going. Acceptance is persisted per provider/model,
-destination origin (for self-hosted servers), and consent scope in
+effective screen recipients, destination origins, and consent scope in
 `<data_dir>/cli-consent.json` so returning users are not nagged on every command
 unless the provider, destination server, or scope changes.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .config import Config, _is_loopback, split_spec
+from .config import DEFAULT_BASE_URLS, Config, ConfigError, _is_loopback, split_spec
 from .private_dir import make_private_dir
-from .safety.egress import SELF_HOSTED, _ollama_cloud, is_local
+from .safety.egress import OFFLINE_DECIDERS, SELF_HOSTED, _ollama_cloud, is_local
 from .safety.terminal import ask_line
 
-CONSENT_SCOPE = 2
+CONSENT_SCOPE = 3
 CONSENT_FILE = "cli-consent.json"
 
 PRIVATE_MODE_NOTE = (
@@ -50,118 +52,167 @@ _VENDOR_LABELS: dict[str, str] = {
 }
 
 
-def _configured_base_url(cfg: Config, vendor: str) -> str:
+# These providers route through the canonical vendor's configured base URL.
+_ENDPOINT_VENDOR = {
+    "openai-decisions": "openai",
+    "decisions": "openai",
+    "openai-responses": "openai",
+    "openai-realtime": "openai",
+    "realtime": "openai",
+    "claude": "anthropic",
+    "google": "gemini",
+    "gemini-computer-use": "gemini",
+    "gemini-decision": "gemini",
+    "gemini-live": "gemini",
+    "jev": "typesafe",
+}
+_DEFAULT_URLS = {
+    **DEFAULT_BASE_URLS,
+    "liquid": "https://api.liquid.ai/decisions/v1",
+    "typesafe": "https://api.typesafe.ai/v1",
+    "nemotron": "http://127.0.0.1:8000/v1",
+}
+_VENDOR_LABELS.update({"opencode": "OpenCode", "typesafe": "TypeSafe", "liquid": "Liquid"})
+
+
+@dataclass(frozen=True)
+class ScreenRoute:
+    lane: str
+    spec: str
+    endpoint: str
+    label: str
+    local: bool
+    offline: bool
+
+
+def _endpoint(url: str) -> tuple[str, str]:
+    """Return an identity and display authority; never store or show personal paths."""
     try:
-        url = cfg.base_url(vendor)
+        parsed = urlsplit(url)
+        host = parsed.hostname
+        port = parsed.port
     except ValueError:
-        url = cfg.base_url_unchecked(vendor)
-    if not url and vendor == "nemotron":
-        return "http://127.0.0.1:8000/v1"
-    return url
+        raise ConfigError("invalid screen recipient address") from None
+    if (
+        not host
+        or not host.isprintable()
+        or parsed.username is not None
+        or parsed.password is not None
+        or "?" in url
+        or "#" in url
+        or not url.isprintable()
+        or parsed.scheme not in ("http", "https", "ws", "wss")
+    ):
+        raise ConfigError("screen recipient needs a valid address without credentials, query or fragment")
+    authority = f"[{host}]" if ":" in host else host
+    if port is not None and port != {"https": 443, "http": 80, "wss": 443, "ws": 80}[parsed.scheme]:
+        authority += f":{port}"
+    path = parsed.path.rstrip("/")
+    fingerprint = "#" + hashlib.sha256(path.encode()).hexdigest() if path else ""
+    return f"{parsed.scheme}://{authority}{fingerprint}", authority
 
 
-def _normalized_origin(cfg: Config, vendor: str) -> str:
-    """Canonical destination tag for a self-hosted vendor: 'local' when loopback,
-    otherwise the normalized scheme://host[:port][/path] with credentials stripped."""
-    url = _configured_base_url(cfg, vendor).strip()
-    if not url:
-        return "unknown"
-    parsed = urlsplit(url)
-    host = parsed.hostname
-    if host and _is_loopback(host):
-        return "local"
-    if host:
-        scheme = (parsed.scheme or "http").lower()
-        netloc = f"[{host}]" if ":" in host else host
-        try:
-            port = parsed.port
-        except ValueError:
-            port = None
-        if port is not None:
-            netloc = f"{netloc}:{port}"
-        path = parsed.path.rstrip("/")
-        return f"{scheme}://{netloc}{path}"
-    return f"unparsed:{url.lower()}"
-
-
-def _remote_host(cfg: Config, vendor: str) -> str | None:
-    """Hostname of a non-loopback self-hosted server, or None when loopback."""
-    url = _configured_base_url(cfg, vendor).strip()
-    if not url:
-        return None
-    host = urlsplit(url).hostname
-    if host:
-        return None if _is_loopback(host) else host
-    return url
-
-
-def _decider_is_local(spec: str, cfg: Config) -> bool:
-    vendor, rest = split_spec(spec)
-    if vendor == "split":
-        halves = [h.strip() for h in rest.split("|") if h.strip()]
-        return bool(halves) and all(is_local("decider", half, cfg) for half in halves)
-    return is_local("decider", spec, cfg)
-
-
-def _spec_consent_part(kind: str, spec: str, cfg: Config) -> str:
-    raw = spec.strip().lower()
-    vendor, rest = split_spec(raw)
-    if kind == "decider" and vendor == "split":
-        parts = [
-            _spec_consent_part("decider", half, cfg)
-            for half in (h.strip() for h in rest.split("|"))
-            if half and not is_local("decider", half, cfg)
-        ]
-        return "split:" + "|".join(parts)
-    if kind == "decider" and vendor == "structured":
-        return f"structured:{_spec_consent_part('provider', rest, cfg)}"
-    if vendor in SELF_HOSTED:
-        origin = "ollama-cloud" if _ollama_cloud(raw) else _normalized_origin(cfg, vendor)
-        return f"{raw}@{origin}"
-    return raw
-
-
-def provider_target(provider_spec: str, cfg: Config | None = None) -> str:
-    """Human-readable `<provider / model>` label for consent and live status lines."""
-    vendor, model = split_spec(provider_spec)
+def _route(lane: str, spec: str, cfg: Config) -> ScreenRoute:
+    kind = "provider" if lane == "planner" else "decider"
+    local = is_local(kind, spec, cfg)
+    vendor, model = split_spec(spec)
+    if vendor == "structured":
+        vendor, model = split_spec(model)
+    if vendor in ("jev", "typesafe") and model.startswith("openrouter:"):
+        vendor, model = "openrouter", model.removeprefix("openrouter:")
+    vendor = _ENDPOINT_VENDOR.get(vendor, vendor)
+    ident = ""
     label = _VENDOR_LABELS.get(vendor, vendor or "unknown")
-    if _ollama_cloud(provider_spec):
-        return f"Ollama's cloud / {model}" if model else "Ollama's cloud"
-    if vendor in SELF_HOSTED and cfg is not None and not is_local("provider", provider_spec, cfg):
-        host = _remote_host(cfg, vendor)
-        server = f"the {label} server at {host}" if host else f"the {label} server"
-        return f"{server} / {model}" if model else server
+    if not spec.isprintable():
+        raise ConfigError("invalid screen recipient specification")
+    if vendor in _DEFAULT_URLS or vendor == "opencode":
+        # No unchecked URL fallback: a rejected address must not be printed.
+        try:
+            url = cfg.base_url(vendor) or _DEFAULT_URLS.get(vendor, "")
+        except ValueError:
+            raise ConfigError(f"invalid or unsafe screen recipient address for {vendor}") from None
+        if url:
+            ident, authority = _endpoint(url)
+            if vendor == "opencode":
+                label = f"OpenCode at {authority} → upstream"
+            elif vendor in SELF_HOSTED and local:
+                # Treat loopback spellings as equivalent, not every port/path on the host.
+                parts = urlsplit(url)
+                ident = _endpoint(
+                    parts._replace(netloc=f"localhost:{parts.port}" if parts.port else "localhost").geturl()
+                )[0]
+            elif vendor in SELF_HOSTED:
+                label = f"the {label} server at {authority}"
+            elif vendor in _DEFAULT_URLS and ident != _endpoint(_DEFAULT_URLS[vendor])[0]:
+                label = f"{label} via gateway at {authority}"
+    if _ollama_cloud(spec):
+        if vendor == "ollama" and _is_loopback(urlsplit(cfg.base_url("ollama")).hostname):
+            label = "Ollama's cloud"
+        else:
+            label += " → cloud"
     if model:
-        return f"{label} / {model}"
-    return label
-
-
-def consent_key(provider_spec: str, cfg: Config) -> str:
-    """Canonical key stored in cli-consent.json for this provider/model setup."""
-    key = _spec_consent_part("provider", provider_spec, cfg)
-    if cfg.decider and not _decider_is_local(cfg.decider, cfg):
-        decider_part = _spec_consent_part("decider", cfg.decider, cfg)
-        return f"{key}|decider={decider_part}"
-    return key
-
-
-def whole_screen_disclosure(provider_spec: str, cfg: Config) -> str:
-    """Plain whole-screen disclosure sentence naming the active provider/model."""
-    target = provider_target(provider_spec, cfg)
-    if is_local("provider", provider_spec, cfg):
-        return (
-            f"Freefall sees your whole screen — not just one page or window — "
-            f"on this computer only ({target}) so it can work across apps."
-        )
-    return (
-        f"Freefall sees your whole screen — not just one page or window — "
-        f"and sends screenshots to {target} so it can work across apps."
+        label += f" / {model}"
+    return ScreenRoute(
+        lane, spec, ident, label, local, vendor in OFFLINE_DECIDERS if kind == "decider" else vendor == "fake"
     )
 
 
-def live_sharing_line(provider_spec: str, cfg: Config) -> str:
-    """Live indicator line printed by the CLI while whole-screen sharing is active."""
-    return f"sharing: whole screen -> {provider_target(provider_spec, cfg)} (Esc twice or Ctrl+C to stop)"
+def screen_routes(
+    provider_spec: str, cfg: Config, *, decider: str | None = None, pointer: str | None = None
+) -> tuple[ScreenRoute, ...]:
+    """Snapshot the effective screen-capable lanes, NOT MCP's allowlist or a voice destination."""
+    routes = [_route("planner", provider_spec, cfg)]
+    decision = cfg.decider if decider is None else decider
+    vendor, rest = split_spec(decision)
+    if vendor == "split":
+        from .decide.split import parse_specs
+
+        for lane, leaf in zip(("done check", "safety check"), parse_specs(rest)):
+            routes.append(_route(lane, leaf, cfg))
+    elif decision:
+        routes.append(_route("safety check", decision, cfg))
+    pointer = cfg.pointer if pointer is None else pointer
+    if pointer and pointer.strip().lower() not in ("none", "off"):
+        from .point import pointer_url
+
+        url = pointer_url(pointer, cfg)
+        ident, authority = _endpoint(url)
+        routes.append(
+            ScreenRoute(
+                "pointer", "dexter", ident, f"Dexter at {authority}", _is_loopback(urlsplit(url).hostname), False
+            )
+        )
+    return tuple(routes)
+
+
+def provider_target(provider_spec: str, cfg: Config | None = None) -> str:
+    return _route("planner", provider_spec, cfg or Config()).label
+
+
+def consent_key(provider_spec: str, cfg: Config, *, routes: tuple[ScreenRoute, ...] | None = None) -> str:
+    """Unambiguous versioned consent scope; model/profile IDs are case-sensitive."""
+    routes = routes if routes is not None else screen_routes(provider_spec, cfg)
+    return json.dumps([[r.lane, r.spec, r.endpoint] for r in routes], separators=(",", ":"))
+
+
+def _targets(routes: tuple[ScreenRoute, ...]) -> str:
+    return "; ".join([routes[0].label, *(f"{r.lane}: {r.label}" for r in routes[1:])])
+
+
+def whole_screen_disclosure(provider_spec: str, cfg: Config, *, routes: tuple[ScreenRoute, ...] | None = None) -> str:
+    routes = routes if routes is not None else screen_routes(provider_spec, cfg)
+    recipients = _targets(routes)
+    where = (
+        f"on this computer only ({recipients})"
+        if all(r.local for r in routes)
+        else f"and may share screenshots or app text with these recipients ({recipients})"
+    )
+    return f"Freefall sees your whole screen — not just one page or window — {where} so it can work across apps."
+
+
+def live_sharing_line(provider_spec: str, cfg: Config, *, routes: tuple[ScreenRoute, ...] | None = None) -> str:
+    routes = routes if routes is not None else screen_routes(provider_spec, cfg)
+    return f"sharing: whole screen -> {_targets(routes)} (Esc twice or Ctrl+C to stop)"
 
 
 def is_yes_answer(answer: str) -> bool:
@@ -210,6 +261,7 @@ def ensure_whole_screen_consent(
     provider_spec: str,
     cfg: Config,
     *,
+    routes: tuple[ScreenRoute, ...] | None = None,
     accept: bool = False,
     ask: Callable[[str], str] | None = None,
     emit: Callable[[str], None] = print,
@@ -219,12 +271,12 @@ def ensure_whole_screen_consent(
     Returns `(allowed, source)` where `source` explains how the decision was made.
     Scripted `fake` providers send no screenshots and skip the prompt.
     """
-    vendor, _ = split_spec(provider_spec)
-    if vendor == "fake":
+    routes = routes if routes is not None else screen_routes(provider_spec, cfg)
+    if all(r.offline for r in routes):
         return True, "scripted"
 
     path = consent_path(cfg)
-    key = consent_key(provider_spec, cfg)
+    key = consent_key(provider_spec, cfg, routes=routes)
     accepted, scope = load_consent(path)
     if accepted is not None and scope >= CONSENT_SCOPE and key in accepted:
         return True, "already-accepted"
@@ -236,13 +288,13 @@ def ensure_whole_screen_consent(
         save_consent(path, updated, CONSENT_SCOPE)
         return True, "flag"
 
-    emit(whole_screen_disclosure(provider_spec, cfg))
+    emit(whole_screen_disclosure(provider_spec, cfg, routes=routes))
     emit(PRIVATE_MODE_NOTE)
     if accepted is not None:
         if scope < CONSENT_SCOPE:
             emit("Screen-sharing disclosure scope changed since you last agreed.")
         else:
-            emit(f"Provider changed since you last agreed: {provider_target(provider_spec, cfg)} is new.")
+            emit(f"Provider changed or another sharing destination is new: {_targets(routes)}.")
 
     prompt_fn = ask or ask_line
     try:

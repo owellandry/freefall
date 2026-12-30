@@ -43,12 +43,18 @@ class SplitDecider:
         return sorted((a for part in results for a in part), key=lambda a: order[a.name])
 
 
+def parse_specs(rest: str) -> tuple[str, str]:
+    """The two distinct roles, without instantiating either provider."""
+    parts = [part.strip() for part in (rest or "").split("|")]
+    if len(parts) != 2 or not all(parts):
+        raise ConfigError("split decider wants split:<done-check spec>|<other spec>")
+    if any(part.partition(":")[0].strip().lower() == "split" for part in parts):
+        raise ConfigError("a split decider cannot hold another split decider")
+    return parts[0], parts[1]
+
+
 def create(rest, config):
     from . import get_decider
 
-    done_spec, sep, rest_spec = (rest or "").partition("|")
-    if not sep or not done_spec.strip() or not rest_spec.strip():
-        raise ConfigError("split decider wants split:<done-check spec>|<other spec>")
-    if done_spec.strip().startswith("split") or rest_spec.strip().startswith("split"):
-        raise ConfigError("a split decider cannot hold another split decider")
-    return SplitDecider(get_decider(done_spec.strip(), config), get_decider(rest_spec.strip(), config))
+    done, other = parse_specs(rest)
+    return SplitDecider(get_decider(done, config), get_decider(other, config))

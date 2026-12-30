@@ -56,7 +56,7 @@ def test_accepting_consent_persists_and_does_not_nag_returning_user(tmp_path):
     # Persisted on disk with current scope
     saved = json.loads((tmp_path / consent.CONSENT_FILE).read_text(encoding="utf-8"))
     assert saved["scope"] == consent.CONSENT_SCOPE
-    assert "openai:gpt-6.1-terra" in saved["accepted"]
+    assert consent.consent_key(cfg.provider, cfg) in saved["accepted"]
 
     # Second run with the same provider/model does not prompt again
     def fail_ask(_prompt: str) -> str:
@@ -165,7 +165,7 @@ def test_self_hosted_local_to_remote_and_remote_a_to_b_reprompt_and_name_host(tm
         data_dir=str(tmp_path),
         runs_dir=str(tmp_path / "runs"),
     )
-    assert consent.consent_key(spec, local_cfg) == "ollama:qwen3-vl:7b@local"
+    assert json.loads(consent.consent_key(spec, local_cfg))[0][2].startswith("http://localhost:11434#")
     ok, source = consent.ensure_whole_screen_consent(spec, local_cfg, ask=lambda _: "y", emit=lambda _: None)
     assert ok and source == "prompt"
 
@@ -193,10 +193,12 @@ def test_self_hosted_local_to_remote_and_remote_a_to_b_reprompt_and_name_host(tm
         data_dir=str(tmp_path),
         runs_dir=str(tmp_path / "runs"),
     )
-    assert consent.provider_target(spec, remote_a_cfg) == "the Ollama server at gpu-a.example.net / qwen3-vl:7b"
-    assert "the Ollama server at gpu-a.example.net / qwen3-vl:7b" in consent.whole_screen_disclosure(spec, remote_a_cfg)
+    assert consent.provider_target(spec, remote_a_cfg) == "the Ollama server at gpu-a.example.net:11434 / qwen3-vl:7b"
+    assert "the Ollama server at gpu-a.example.net:11434 / qwen3-vl:7b" in consent.whole_screen_disclosure(
+        spec, remote_a_cfg
+    )
     assert "on this computer only" not in consent.whole_screen_disclosure(spec, remote_a_cfg)
-    assert consent.consent_key(spec, remote_a_cfg) == "ollama:qwen3-vl:7b@https://gpu-a.example.net:11434/v1"
+    assert json.loads(consent.consent_key(spec, remote_a_cfg))[0][2].startswith("https://gpu-a.example.net:11434#")
 
     emitted_a: list[str] = []
     ok_a, src_a = consent.ensure_whole_screen_consent(spec, remote_a_cfg, ask=lambda _: "y", emit=emitted_a.append)
@@ -234,8 +236,8 @@ def test_remote_self_hosted_decider_origin_is_part_of_consent_key(tmp_path):
         runs_dir=str(tmp_path / "runs"),
     )
     assert consent.consent_key(provider, cfg_a) != consent.consent_key(provider, cfg_b)
-    assert consent.consent_key(provider, cfg_a).endswith("@https://decider-a.example.net:11434/v1")
-    assert consent.consent_key(provider, cfg_b).endswith("@https://decider-b.example.net:11434/v1")
+    assert "https://decider-a.example.net:11434" in consent.consent_key(provider, cfg_a)
+    assert "https://decider-b.example.net:11434" in consent.consent_key(provider, cfg_b)
 
     ok_a, src_a = consent.ensure_whole_screen_consent(provider, cfg_a, ask=lambda _: "y", emit=lambda _: None)
     assert ok_a and src_a == "prompt"
@@ -254,7 +256,7 @@ def test_scope_upgrade_via_provider_b_does_not_grandfather_provider_a(tmp_path):
     )
     assert ok_b and src_b == "prompt"
     saved = json.loads(path.read_text(encoding="utf-8"))
-    assert saved == {"scope": consent.CONSENT_SCOPE, "accepted": ["anthropic:claude-sonnet-5"]}
+    assert saved == {"scope": consent.CONSENT_SCOPE, "accepted": [consent.consent_key(cfg_b.provider, cfg_b)]}
 
     # Provider A from old scope 1 must still re-prompt rather than being grandfathered.
     cfg_a = _cfg(tmp_path, provider="openai:gpt-6.1-terra")
@@ -271,7 +273,7 @@ def test_scope_upgrade_via_provider_b_does_not_grandfather_provider_a(tmp_path):
     )
     assert ok_flag and src_flag == "flag"
     saved_flag = json.loads(path.read_text(encoding="utf-8"))
-    assert saved_flag == {"scope": consent.CONSENT_SCOPE, "accepted": ["anthropic:claude-sonnet-5"]}
+    assert saved_flag == {"scope": consent.CONSENT_SCOPE, "accepted": [consent.consent_key(cfg_b.provider, cfg_b)]}
     assert not consent.is_accepted(path, consent.consent_key("openai:gpt-6.1-terra", cfg_a))
 
 

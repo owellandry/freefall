@@ -186,6 +186,9 @@ class Hub:
                 s.owner = proof is not None
                 s.owner_proof = proof
                 await s.create(first["data"])
+            except session_mod.egress.OpenCodeNotQualified as exc:
+                await ws.close(1008, str(exc))
+                return
             except session_mod.DriveRefused:
                 await ws.close(1008, session_mod.DRIVE_REFUSED)
                 return

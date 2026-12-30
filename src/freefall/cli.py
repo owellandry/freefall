@@ -1109,7 +1109,8 @@ async def _run_async(args, cfg: Config) -> int:
     from .capture.gate import ChangeGate
     from .capture.ring import FrameRing
     from .clock import SessionClock
-    from .consent import ensure_whole_screen_consent, live_sharing_line
+    from .consent import ensure_whole_screen_consent, live_sharing_line, screen_routes
+    from .safety.egress import require_qualified_routes
     from .decide import get_decider
     from .providers import get_provider
     from .providers._http import aclose_all
@@ -1118,6 +1119,7 @@ async def _run_async(args, cfg: Config) -> int:
     from .tasks import Task, TaskStore, queue
     from .telemetry import Telemetry
 
+    require_qualified_routes(cfg.provider, cfg.decider)
     live = bool(args.live)
     clock = SessionClock()
     out = Printer(clock)
@@ -1142,9 +1144,13 @@ async def _run_async(args, cfg: Config) -> int:
         decider_spec = "local"
     decider = get_decider(decider_spec, cfg)
     out(f"provider={provider.name} decider={getattr(decider, 'name', decider_spec)}")
+    # The run CLI never wires up a pointer; it is an app-private lane only.
+    # Snapshot after all fallbacks, using the names of the instantiated models.
+    routes = screen_routes(provider.name, cfg, decider=getattr(decider, "name", decider_spec), pointer="")
     consent_ok, _ = ensure_whole_screen_consent(
         provider.name,
         cfg,
+        routes=routes,
         accept=bool(getattr(args, "accept_whole_screen", False)),
         emit=out,
     )
@@ -1152,8 +1158,8 @@ async def _run_async(args, cfg: Config) -> int:
         await aclose_all()
         tele.close()
         return 2
-    if split_spec(provider.name)[0] != "fake":
-        out(live_sharing_line(provider.name, cfg))
+    if not all(r.offline for r in routes):
+        out(live_sharing_line(provider.name, cfg, routes=routes))
     tele.event(
         "session",
         version=__version__,

@@ -753,6 +753,9 @@ class Session:
         return mode == "background" and bool(self.target_app) and not self.local
 
     async def create(self, data):
+        # Old clients start sending frames once session.created arrives. No
+        # capture handshake of any version is safe for this diagnostic backend.
+        egress.require_qualified_routes(self.cfg.provider, self.cfg.decider)
         modes = data.get("modes", [])
         displays = data.get("displays", [])
         if not isinstance(modes, list) or not isinstance(displays, list):
@@ -1626,6 +1629,7 @@ class Session:
 
     def require_key(self, spec):
         """Raise MissingKey when `spec` needs an API key that is not set."""
+        egress.require_qualified_routes(spec)
         from ..cli import _key_vendors
 
         # One vendor for most specs; split: needs each half's key.
@@ -1672,6 +1676,7 @@ class Session:
         delegation and MCP clients are still refused (they watch or poll the
         task they asked for), and so are instant commands and routines (they
         run as themselves, now or never)."""
+        egress.require_qualified_routes(provider or self.cfg.provider, decider or self.cfg.decider)
         if (
             user
             and key is None
@@ -2734,6 +2739,10 @@ class Session:
         if provider is not None and not isinstance(provider, str):
             raise ValueError("invalid live provider")
         spec = provider or cfg.live_provider
+        if egress.uses_opencode(spec):
+            why = "OpenCode is diagnostic-only and cannot receive live screen or audio"
+            await self.emit("live.state", on=False, provider="opencode", error=why)
+            raise LiveStartError(why)
         # The app that started the brain sends the user's Live choice; any
         # other client picks only what the brain's config allows (#957/#958).
         if provider and not self.owner:
@@ -3105,6 +3114,15 @@ class Session:
             )
 
     async def call(self, op, **args):
+        if op in ("observe", "run_task", "act", "decide"):
+            egress.require_qualified_routes(
+                self.cfg.provider, self.cfg.decider, args.get("provider"), args.get("decider")
+            )
+        if op == "run_task":
+            # Check before even constructing a local capture backend.
+            for kind in ("provider", "decider"):
+                if args.get(kind) is not None:
+                    args[kind] = egress.check(kind, args[kind], self.cfg)
         if self.local and op == "run_task":
             self.validate_mode(args.get("mode") or self.mode)
             # A checklist with every item checked starts nothing: say so
@@ -3167,16 +3185,6 @@ class Session:
                 return dict(stopped=True)
             case "run_task":
                 args.pop("user", None)
-                # The caller names where frames go only within what the user
-                # configured (public #957): anything else is refused, never
-                # swapped for another backend.
-                for kind in ("provider", "decider"):
-                    if args.get(kind) is not None:
-                        try:
-                            args[kind] = egress.check(kind, args[kind], self.cfg)
-                        except ValueError as exc:
-                            log(f"refused run_task: {exc}")
-                            raise
                 return await self.start(**args, user=False)  # an MCP client, not the user
             case "act":
                 self.idle()
