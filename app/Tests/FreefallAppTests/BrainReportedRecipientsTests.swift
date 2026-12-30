@@ -26,7 +26,7 @@ struct BrainReportedRecipientsTests {
         state.session = s
         state.status = .connecting
         state.wire(s)
-        s.events.connected(created)
+        if s.events.authorizeReportedRoute(created) { s.events.connected(created) }
         return (state, s, { disclosed })
     }
 
@@ -118,7 +118,7 @@ struct BrainReportedRecipientsTests {
             var created = SessionCreated(session: "s-voice", provider: "ollama:qwen2.5vl:7b", decider: decider,
                                          stt: "openai:gpt-4o-mini-transcribe", voice_local: false)
             created.screen_local = screenLocal
-            s.events.connected(created)
+            if s.events.authorizeReportedRoute(created) { s.events.connected(created) }
             state.label = .thinking
             return state
         }

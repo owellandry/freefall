@@ -71,6 +71,9 @@ public struct SessionConfig {
     /// Demo model (which never looks at the frame), so the test proves the
     /// brain and the session without recording anything.
     public var blankFrames = false
+    /// First look only: no real state, AX, audio, user text or commands.
+    /// The only request the scripted dry-run brain receives is this fixed one.
+    public var previewText: String?
     /// The model sees its own drawings in the frames (Settings > Drawings,
     /// on by default). Full-screen capture only: Private mode frames never
     /// hold the drawing layer.
@@ -95,6 +98,9 @@ public struct GuideMark: Equatable, Sendable {
 /// What the UI (or freefall-client) hears about. All callbacks run on the main queue.
 public struct SessionEvents {
     public var log: (LogLine) -> Void = { _ in }
+    /// Runs synchronously on the main queue after identity verification, before
+    /// capture, state, input or the connected notification. False retains no session.
+    public var authorizeReportedRoute: (SessionCreated) -> Bool = { _ in true }
     public var connected: (SessionCreated) -> Void = { _ in }
     public var disconnected: (String) -> Void = { _ in }
     public var label: (LabelUpdated) -> Void = { _ in }
@@ -348,7 +354,10 @@ public final class ClientSession {
     /// run. With an owner token only once the brain proved it; a brain the
     /// user chose (no token) as before, though capture still waits for
     /// session.created.
-    var mayTalk: Bool { brainVerified || config.ownerToken == nil }
+    // Disconnected, never-started sessions can be used by the simulation
+    // harness. Every socket, including a hand-started brain, waits for consent.
+    private var awaitingRoute = false
+    var mayTalk: Bool { !closed && (brainVerified || (!awaitingRoute && config.ownerToken == nil)) }
 
     /// Speaks `say` lines; nil = silent. Replaceable (tests use a fake).
     public var speaker: SpeechEngine?
@@ -450,6 +459,7 @@ public final class ClientSession {
 
     /// What this client tells the brain it can do.
     var capabilities: [String] {
+        if config.previewText != nil { return [] }
         var c = Freefall.capabilities
         if overlay != nil {
             c.append("say.stream")  // the bubble shows a say line's words as they stream
@@ -462,6 +472,7 @@ public final class ClientSession {
     // MARK: - Lifecycle
 
     public func start() {
+        awaitingRoute = true
         KeyboardLayout.shared.warmUp()
         connection.onOpen = { [weak self] in self?.opened() }
         connection.onEvent = { [weak self] in self?.handle($0) }
@@ -550,6 +561,7 @@ public final class ClientSession {
     }
 
     func opened() {
+        awaitingRoute = true
         let displays = Displays.all().map(Displays.info)
         let create = SessionCreate(displays: displays, mode: config.mode, inputBackend: executor.inputBackend, targetApp: config.targetApp,
                                    capture: config.captureMode, confirmations: config.confirmations, capabilities: capabilities)
@@ -585,8 +597,10 @@ public final class ClientSession {
     /// the owner token first; anything else listening on its port gets no
     /// frame, no state and no input.
     func created(_ c: SessionCreated) -> Bool {
-        if let expected = expectedBrainProof {
-            guard let proof = c.owner_proof, BrainLaunch.proofsMatch(proof, expected) else {
+        guard !closed else { return false }
+        if config.ownerToken != nil {
+            guard let expected = expectedBrainProof, let proof = c.owner_proof,
+                  BrainLaunch.proofsMatch(proof, expected) else {
                 events.log("brain did not prove it is the one this app started; closing")
                 overlay?.model.showError("Another program answered as the brain")
                 events.disconnected(Self.unverifiedBrain)
@@ -594,14 +608,26 @@ public final class ClientSession {
                 return false
             }
         }
+        guard events.authorizeReportedRoute(c) else {
+            close()
+            return false
+        }
+        // Headless clients cannot opt into an unqualified route either.
+        if let why = OpenCodeSelection.reportProblem(c) {
+            events.disconnected(why)
+            close()
+            return false
+        }
         brainVerified = true
         if config.captureEnabled {
             startCapture()
         } else if config.blankFrames {
             startBlankFrames()
         }
-        stateTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.publishState() }
-        watchActivations()
+        if config.previewText == nil {
+            stateTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.publishState() }
+            watchActivations()
+        }
         return true
     }
 
@@ -899,6 +925,8 @@ public final class ClientSession {
     // MARK: - Outgoing
 
     func send<T: Encodable>(_ type: String, _ payload: T) {
+        if config.previewText != nil && ![EventType.inputTextAppend, EventType.mediaFrameMeta,
+                                        EventType.commandResults, EventType.inputNack].contains(type) { return }
         guard mayTalk, let data = try? JSONValue.from(payload) else { return }
         connection.send(Envelope(type: type, session: sessionID, ts: clock.now(), data: data))
     }
@@ -911,12 +939,13 @@ public final class ClientSession {
     /// `replay: true` (History's replay) asks the brain to start it as a
     /// model task: the title may be model text, so it is never remembered.
     public func sendText(_ text: String, replay: Bool = false) {
+        guard config.previewText == nil || config.previewText == text else { return }
         resumeInput()
         send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil))
     }
 
     public func sendAudio(_ chunk: Data, seq: UInt32) {
-        guard mayTalk else { return }
+        guard config.previewText == nil, mayTalk else { return }
         talk.keep(chunk)
         connection.send(media: MediaFrame(kind: .pcm16, ts: clock.now(), seq: seq, payload: chunk))
     }
@@ -1060,6 +1089,8 @@ public final class ClientSession {
     /// Start the always-on live session (voice + screen). Audio then goes to
     /// the live model continuously via `sendAudio`; no `endAudio` needed.
     public func startLive(provider: String? = nil) {
+        guard config.previewText == nil, mayTalk,
+              !OpenCodeSelection.reported(spec: provider ?? "") else { return }
         stopped = false
         tap?.resetKillSwitch()
         send(EventType.liveStart, LiveStart(provider: provider, speak: speakLive))
@@ -1337,7 +1368,7 @@ public final class ClientSession {
         if frames.count > 64, let oldest = frames.keys.min() { frames[oldest] = nil }
         latest = f.mapping
         events.frame(f)
-        refreshElements(seq: f.seq, mapping: f.mapping)
+        if config.previewText == nil { refreshElements(seq: f.seq, mapping: f.mapping) }
     }
 
     // MARK: element tables (ax.elements)
@@ -1878,7 +1909,7 @@ public final class ClientSession {
     }
 
     func publishState(force: Bool = false) {
-        guard mayTalk else { return }
+        guard config.previewText == nil, mayTalk else { return }
         let front = Apps.frontmost
         let p = Displays.pointer
         // Busy: no report, except during a `wait`. A new window that takes
@@ -1959,7 +1990,7 @@ public final class ClientSession {
     func handle(_ env: Envelope) {
         // Before the brain is verified only session.created counts: no
         // command, AX query or confirmation from it runs.
-        guard mayTalk || env.type == EventType.sessionCreated else { return }
+        guard !closed, mayTalk || env.type == EventType.sessionCreated else { return }
         switch env.type {
         case EventType.sessionCreated:
             guard !brainVerified else { return }  // one per session
@@ -2031,6 +2062,7 @@ public final class ClientSession {
                 events.task(t)
             }
         case EventType.axQuery:
+            guard config.previewText == nil else { return }
             if let q = try? env.payload(AXQuery.self) { answerAX(q) }
         case EventType.liveState:
             if let l = try? env.payload(LiveState.self) {

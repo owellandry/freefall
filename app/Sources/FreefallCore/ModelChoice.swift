@@ -28,7 +28,7 @@ public enum ModelChoice {
     /// the Demo model, or a provider whose key is not saved.
     public static func needsRealModel(provider name: String, keySaved: (String) -> Bool) -> Bool {
         let p = BrainLaunch.provider(named: name)
-        if p.scripted { return true }
+        if p.scripted || ["unavailable", "opencode"].contains(p.vendor) { return true }
         if let account = p.keyAccount { return !keySaved(account) }
         return false
     }
@@ -40,6 +40,10 @@ public enum ModelChoice {
                              keySaved: (String) -> Bool) -> Offer? {
         guard needsRealModel(provider: name, keySaved: keySaved) else { return nil }
         let p = BrainLaunch.provider(named: name)
+        if ["opencode", "unavailable"].contains(p.vendor) {
+            return Offer(provider: nil, title: "Choose a supported model",
+                         note: p.vendor == "opencode" ? OpenCodeSelection.blocked : OpenCodeSelection.unknownProvider)
+        }
         let why = p.scripted ? demoNotice : "\(p.name) needs a key before it can work."
         if chatgpt.usable {
             return Offer(provider: ChatGPTPlan.providerName, title: "Use my ChatGPT plan",

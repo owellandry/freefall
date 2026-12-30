@@ -67,10 +67,11 @@ extension OnboardingView {
     static let manualProviders: [(value: String, title: String)] = [
         ("OpenAI", "OpenAI"), ("Anthropic", "Anthropic"), ("Gemini", "Gemini"),
         ("OpenRouter", "OpenRouter"), ("DeepSeek", "DeepSeek"), ("Local", "Ollama"),
+        (OpenCodeSelection.providerName, OpenCodeSelection.providerName),
     ]
 
     var chosen: BrainLaunch.Provider { BrainLaunch.provider(named: state.provider) }
-    var hasKey: Bool { chosen.keyAccount.map { state.keyIsSaved($0) } ?? true }
+    var hasKey: Bool { state.routeBlock == nil && (chosen.keyAccount.map { state.keyIsSaved($0) } ?? true) }
 
     var checkingAccounts: Bool { state.agentAccounts.isEmpty || state.agentAccounts.values.contains(.checking) }
     var signedInCLIs: [AgentCLI] { AgentAccounts.signedIn(state.agentAccounts) }
@@ -86,6 +87,7 @@ extension OnboardingView {
     /// Who receives data with this provider, from the same rule as the
     /// disclosure (Live off, as it is during setup).
     func dataLine(_ provider: String) -> String {
+        if provider == OpenCodeSelection.providerName { return OpenCodeSelection.blocked }
         let model = state.modelForProvider(provider)
         let r = Disclosure.recipients(provider: provider, model: model, liveProvider: nil,
                                       openAIKey: state.keyIsSaved("OPENAI_API_KEY"),
@@ -276,14 +278,18 @@ extension OnboardingView {
                                selection: Binding(get: { state.provider }, set: { pick($0) }))
                     if Self.manualProviders.contains(where: { $0.value == state.provider }) {
                         if state.provider == "Local" {
-                            Text(BrainLaunch.localPullHint(model: state.model))
+                            Text(BrainLaunch.localPullHint(model: state.model, baseURL: state.localBaseURL))
                                 .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
                         } else {
                             keyRow
                         }
                         modelRow
-                        ModelPicksNote(provider: state.provider, model: state.model)
-                        Text(dataLine(state.provider)).font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink)
+                        if chosen.vendor == "opencode" {
+                            OpenCodeDiagnostic(state: state)
+                        } else {
+                            ModelPicksNote(provider: state.provider, model: state.model)
+                            Text(dataLine(state.provider)).font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink)
+                        }
                     }
                     if !state.chatgptSignIn.usable, state.chatgptSignIn != .unchecked, state.chatgptSignIn != .missing {
                         Label("ChatGPT plan: \(state.chatgptSignIn.summary)", systemImage: "info.circle")
@@ -353,12 +359,10 @@ extension OnboardingView {
                 if isStatic {
                     OBFieldLook(text: state.model, mono: true).frame(width: 220)
                 } else {
-                    TextField("Model", text: $state.model).font(.system(.body, design: .monospaced))
-                        .textFieldStyle(.roundedBorder).frame(width: 220)
-                        .onSubmit { state.applyBrainSettings() }  // as in Settings: a running brain picks it up
+                    PlannerModelEditor(state: state, width: 200)
                 }
             }
-            .obControl("Model name", hint: "The model id for \(chosen.name). The default is fine.")
+            .obControl("Model name", hint: chosen.vendor == "opencode" ? "Enter an exact providerID/modelID and choose Apply." : "The model id for \(chosen.name). The default is fine.")
         }
     }
 

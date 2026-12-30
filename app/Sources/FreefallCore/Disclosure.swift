@@ -49,7 +49,9 @@ public enum Disclosure {
     /// The planner's recipient as people read it: "OpenAI", or for a router
     /// that passes the request on, "OpenRouter (Google model)".
     public static func plannerName(provider: String, model: String?) -> String? {
-        guard let company = company(vendor: BrainLaunch.provider(named: provider).vendor) else { return nil }
+        guard let option = BrainLaunch.knownProvider(named: provider) else { return "an unavailable provider" }
+        if option.vendor == "opencode" { return OpenCodeSelection.route(model) }
+        guard let company = company(vendor: option.vendor) else { return nil }
         guard let model, let routed = modelCompany(model), routed != company else { return company }
         return "\(company) (\(routed) model)"
     }
@@ -116,6 +118,7 @@ public enum Disclosure {
         let parts = raw.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
         let vendor = parts[0].trimmingCharacters(in: .whitespaces).lowercased()
         let rest = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : ""
+        if vendor == "opencode" { return OpenCodeSelection.route(rest) }
         if offlineSpecs.contains(vendor) { return nil }
         if vendor == "structured" {  // structured:<provider spec>
             return screenRecipient(spec: rest, baseURL: baseURL, screenLocal: screenLocal)
@@ -130,6 +133,20 @@ public enum Disclosure {
         guard let company = company(vendor: vendor) else { return vendor }
         if let routed = modelCompany(rest), routed != company { return "\(company) (\(routed) model)" }
         return company
+    }
+
+    /// A hand-started brain can report that a screen leaves without naming
+    /// the responsible job, or omit its actual planner. Don't turn missing
+    /// evidence into an offline destination.
+    public static func unidentifiedRecipient(_ report: SessionCreated, screenLocal: Bool?) -> String? {
+        guard let planner = report.provider?.trimmingCharacters(in: .whitespacesAndNewlines), !planner.isEmpty else {
+            return "an unidentified planner in the brain's configuration"
+        }
+        let specs = [planner, report.decider].compactMap { $0 }.flatMap { halves($0) }
+        if screenLocal != true && specs.allSatisfy({ screenRecipient(spec: $0, screenLocal: screenLocal) == nil }) {
+            return "a screen destination not identified by the brain"
+        }
+        return nil
     }
 
     /// Who receives data while Freefall runs: the planner's company (with the
@@ -209,8 +226,12 @@ public enum Disclosure {
     public static func deciderCompany(_ spec: String?) -> String? {
         guard let spec = spec?.trimmingCharacters(in: .whitespacesAndNewlines), !spec.isEmpty else { return nil }
         let parts = spec.split(separator: ":", maxSplits: 1).map(String.init)
-        let vendor = parts[0].lowercased()
+        guard let first = parts.first else { return nil }
+        let vendor = first.lowercased()
         let rest = parts.count > 1 ? parts[1] : ""
+        if OpenCodeSelection.reported(spec: spec) {
+            return screenRecipient(spec: spec, screenLocal: nil)
+        }
         switch vendor {
         case "gemini-decision", "gemini": return "Google"  // gemini:gemini-decision-2 too
         case "jev", "typesafe": return rest.hasPrefix("openrouter:") ? "OpenRouter" : "TypeSafe"
@@ -299,7 +320,7 @@ public enum Disclosure {
         guard !recipients.isEmpty else { return "" }
         guard let provider else { return list(recipients) }
         let p = BrainLaunch.provider(named: provider)
-        guard !p.scripted else { return list(recipients) }
+        guard !p.scripted, p.vendor != "opencode" else { return list(recipients) }
         let resolved = p.resolvedModel(model)
         guard !resolved.isEmpty else { return list(recipients) }
         let planner = plannerName(provider: provider, model: model)

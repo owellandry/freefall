@@ -700,6 +700,34 @@ final class AppState: ObservableObject {
             UserDefaults(suiteName: "com.apple.HIToolbox")?.array(forKey: "AppleEnabledInputSources") as? [[String: Any]])
     }
 
+    var routeBlock: String? {
+        guard let option = BrainLaunch.knownProvider(named: provider) else { return OpenCodeSelection.unknownProvider }
+        if option.vendor == "opencode" { return OpenCodeSelection.blocked }
+        if autoStartBrain, BrainLaunch.localEndpoint(brainURL) != nil,
+           let checker = Disclosure.deciderSpec(env: ProcessInfo.processInfo.environment, configText: brainConfigText),
+           OpenCodeSelection.reported(spec: checker) { return OpenCodeSelection.blocked }
+        return nil
+    }
+
+    /// The draft belongs to its provider. A stale text field cannot change
+    /// another provider; repeated Return/Apply events do not restart twice.
+    @discardableResult func applyModelDraft(_ draft: String, for name: String) -> Bool {
+        guard name == provider, let option = BrainLaunch.knownProvider(named: name),
+              !option.scripted, option.vendor != "opencode" || OpenCodeSelection.validPair(draft) else { return false }
+        let value = option.resolvedModel(draft)
+        guard !value.utf8.elementsEqual(model.utf8) else { return true }
+        model = value
+        applyBrainSettings()
+        return true
+    }
+
+    private func stopForRoute(_ why: String) {
+        brainNote = why
+        status = .unreachable(why)
+        failPending(why)
+        endLiveWithoutSession()
+    }
+
     var providerSpec: String { BrainLaunch.spec(provider: provider, model: model) }
 
     /// Voice flags for the brain we start (a brain someone else runs keeps its own).
@@ -726,6 +754,8 @@ final class AppState: ObservableObject {
     /// The connected brain runs on this Mac and says no frame or app text
     /// leaves it (`session.created.screen_local`); nil before it says so.
     @Published var brainReportsScreenLocal: Bool?
+    @Published var brainReportedRouteBlock: String?
+    var visibleRouteBlock: String? { routeBlock ?? brainReportedRouteBlock }
 
     /// True only when the connected brain reported that the voice stays on
     /// this Mac: what the disclosure says, and what drops the Live model's
@@ -794,7 +824,8 @@ final class AppState: ObservableObject {
     }
 
     var disclosureText: String {
-        Disclosure.firstRun(recipients: shownRecipients, voiceLocal: voiceStaysLocal,
+        if let reason = visibleRouteBlock { return reason }
+        return Disclosure.firstRun(recipients: shownRecipients, voiceLocal: voiceStaysLocal,
                             memoryOn: companion.memoryEnabled, provider: provider, model: model)
     }
 
@@ -811,7 +842,8 @@ final class AppState: ObservableObject {
 
     /// The streaming indicator line, while connected.
     var sendingText: String {
-        Disclosure.indicator(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
+        if visibleRouteBlock != nil { return "Sharing is blocked: no screen, microphone, app text or notes are being sent" }
+        return Disclosure.indicator(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
                              active: menuBarActivity.isActive, voiceLocal: voiceStaysLocal, voiceOnly: onlyVoiceLeaves)
     }
 
@@ -872,7 +904,8 @@ final class AppState: ObservableObject {
     }
 
     var menuBarTitle: String {
-        Disclosure.menuBarTitle(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
+        if visibleRouteBlock != nil { return "Sharing blocked" }
+        return Disclosure.menuBarTitle(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
                                 active: menuBarActivity.isActive, voiceOnly: onlyVoiceLeaves)
     }
 
@@ -949,7 +982,7 @@ final class AppState: ObservableObject {
     /// Writes the status file `freefall-client doctor` reads (no keys, no text).
     func recordStatus(_ permissions: InputReadiness.Permissions? = nil) {
         let account = BrainLaunch.provider(named: provider).keyAccount
-        let key = account.map { keyIsSaved($0) ? "saved" : "missing" } ?? "not-needed"
+        let key = routeBlock == nil ? (account.map { keyIsSaved($0) ? "saved" : "missing" } ?? "not-needed") : "unavailable"
         recordReadiness(InputReadiness.Status(checkedAt: Date(), appPath: Bundle.main.bundlePath,
                                               permissions: permissions ?? currentPermissions(), provider: provider,
                                               modelKey: key, talkShortcutProblem: shortcutNote))
@@ -957,6 +990,7 @@ final class AppState: ObservableObject {
 
     /// Plain-words check before a real run: does the picked provider have a key?
     var missingKey: String? {
+        if let why = routeBlock { return why }
         let p = BrainLaunch.provider(named: provider)
         guard let account = p.keyAccount, !KeychainStore.has(account: account) else { return nil }
         return "\(p.name) needs a key. Paste it in Settings > Models."
@@ -1012,13 +1046,22 @@ final class AppState: ObservableObject {
         // A sent practice request cannot finish on a replacement connection.
         // A queued one still needs the dry-run override on its first connection.
         if demo == .running && pendingText.isEmpty { failPending("The dry run was interrupted.") }
+        if live {
+            wantsLive = true
+            endLive(notify: false)  // do not capture audio while the new route is unknown
+        }
         closeSession()
         brainReportsVoiceLocal = nil  // the next brain says for itself
         brainReportsSpecs = []
         brainReportsScreenSpecs = []
         brainReportsSpeech = nil
         brainReportsScreenLocal = nil
+        brainReportedRouteBlock = nil
         brainReportsDecider = nil
+        if !firstLook, let why = routeBlock {
+            stopForRoute(why)
+            return
+        }
         // Nothing is captured or sent before the user accepted the disclosure.
         // The first look is the one exception: it captures nothing, its brain
         // runs the Demo model with no keys on this Mac (OnboardingFlow.firstLookAllowed).
@@ -1100,7 +1143,8 @@ final class AppState: ObservableObject {
     /// mode change reconnected Live): Live turns off and closes the mic
     /// instead of showing Listening with audio going nowhere.
     private func endLiveWithoutSession() {
-        guard live else { return }
+        guard live || wantsLive else { return }
+        wantsLive = false
         endLive(notify: false)
         overlay.model.showError("No brain to talk to: Live is off")
     }
@@ -1117,6 +1161,15 @@ final class AppState: ObservableObject {
         // first consent until it is finished: its "What is sent" page accepts
         // before the permissions page, and going back to pick a new company
         // must not ask in a window and start a session before that page.
+        if !firstLook, let why = routeBlock {
+            connectionAttempt = UUID()  // an outstanding ensure must not reopen the previous route
+            reconnectWork?.cancel()
+            reconnectWork = nil
+            closeSession()
+            if brainIsRunning() { stopOwnBrain {} }
+            stopForRoute(why)
+            return
+        }
         let firstConsentPending = consent.accepted == nil || (!onboarded && !disclosureAccepted)
         if firstConsentPending && !firstLook {
             if brainIsRunning() { stopOwnBrain {} }
@@ -1201,6 +1254,7 @@ final class AppState: ObservableObject {
         if provider != name { rememberModel(model, for: provider) }
         let next = modelForProvider(name, restoring: previous)
         provider = name
+        brainReportedRouteBlock = nil
         model = next
     }
 
@@ -1261,11 +1315,30 @@ final class AppState: ObservableObject {
         if quietSessions || firstLook {
             cfg = Self.withoutCapture(cfg, drawOnScreen: !quietSessions)
         }
+        if firstLook {
+            cfg.previewText = Self.instantDemoText
+            cfg.captureMode = .screen
+            cfg.targetApp = nil
+            cfg.mode = .dryRun
+            cfg.driveConsent = false
+            cfg.sendsMicrophone = false
+        } else if routeBlock != nil {
+            cfg.captureEnabled = false
+            cfg.blankFrames = false
+            cfg.inputTap = false
+            cfg.sendsMicrophone = false
+            cfg.driveConsent = false
+            cfg.mode = .dryRun
+        }
         return cfg
     }
 
     func openSession(at url: URL) {
         closeSession()
+        if !firstLook, let why = routeBlock {
+            stopForRoute(why)
+            return
+        }
         var cfg = sessionConfig(at: url)
         if let own = brain.ownerConnection(for: url) {
             // Only the brain this app started, at the address it bound.
@@ -1298,11 +1371,8 @@ final class AppState: ObservableObject {
     /// so tests can drive a session that never connects anywhere.
     func wire(_ s: ClientSession) {
         let url = s.config.brainURL  // scrubbed from what the UI and the log show
-        s.events.connected = { [weak self, weak s] created in
-            guard let self, let s, self.session === s else { return }
-            self.status = .connected
-            self.brainSession = created.session
-            self.openFirstTaskBox()
+        s.events.authorizeReportedRoute = { [weak self, weak s] created in
+            guard let self, let s, self.session === s else { return false }
             self.brainReportsVoiceLocal = created.voice_local
             self.brainReportsDecider = created.decider
             // An older brain reports its planner and checker but not `stt`:
@@ -1317,22 +1387,45 @@ final class AppState: ObservableObject {
             // say that the screen stays here: a remote one receives the frames.
             let brainIsHere = BrainLaunch.localEndpoint(s.config.brainURL.absoluteString) != nil
             self.brainReportsScreenLocal = brainIsHere ? created.screen_local : false
+            if let unknown = Disclosure.unidentifiedRecipient(created, screenLocal: self.brainReportsScreenLocal) {
+                self.brainReportsScreenSpecs.append(unknown)
+            }
             // The brain sends screen, text or audio to a company the user
             // has not accepted (a hand-started brain with a key in its shell,
             // or a safety checker set outside the config file the app reads):
             // close before anything is sent, and ask with that company named.
             // Queued requests wait for the answer.
-            guard self.disclosureAccepted else {
+            if let why = OpenCodeSelection.reportProblem(created) ?? (self.firstLook ? nil : self.routeBlock) {
                 self.discardTalkOnDisconnect()
-                s.close()
+                self.session = nil
+                self.overlay.model.sharingWholeScreen = false
+                self.brainReportedRouteBlock = why
+                self.stopForRoute(why)
+                return false
+            }
+            // The first look is restricted to our proven, blank-frame Demo.
+            let practice = self.firstLook && s.config.previewText == Self.instantDemoText && !s.config.captureEnabled
+                && s.config.blankFrames && s.config.ownerToken != nil && created.provider == "fake:demo"
+                && self.brainReportsScreenLocal == true && self.brainReportsSpecs.allSatisfy {
+                    Disclosure.halves($0).allSatisfy { Disclosure.screenRecipient(spec: $0, screenLocal: true) == nil }
+                }
+            guard self.firstLook ? practice : self.disclosureAccepted else {
+                self.discardTalkOnDisconnect()
                 self.session = nil
                 self.overlay.model.sharingWholeScreen = false
                 self.status = .off
                 if self.live { self.endLive(notify: false) }
                 self.needsDisclosure = true
                 self.showDisclosure()
-                return
+                return false
             }
+            return true
+        }
+        s.events.connected = { [weak self, weak s] created in
+            guard let self, let s, self.session === s else { return }
+            self.status = .connected
+            self.brainSession = created.session
+            self.openFirstTaskBox()
             self.rememberedTaskIDs.removeAll()
             if !self.firstLook { self.sendMemory() }  // before any queued request, so its plan gets it
             let queued = self.pendingText
@@ -1344,7 +1437,10 @@ final class AppState: ObservableObject {
                 self.dropReason = ""
             }
             // A reconnect keeps Live on, unless the voice now stays on this Mac.
-            if self.live && !self.voiceKeptLocal && !self.voiceStaysLocal {
+            if self.wantsLive {
+                self.wantsLive = false
+                self.setLive(true)
+            } else if self.live && !self.voiceKeptLocal && !self.voiceStaysLocal {
                 self.liveRan = false
                 s.startLive(provider: LiveProviders.forApp(self.liveProvider))
             } else if self.live {
@@ -1653,7 +1749,7 @@ final class AppState: ObservableObject {
     }
 
     /// Keychain accounts read for the brain we start: none during the first look.
-    var brainAccounts: [String] { firstLook ? [] : keyAccountsForBrain }
+    var brainAccounts: [String] { firstLook || routeBlock != nil ? [] : keyAccountsForBrain }
 
     /// The model spec the brain we start gets: the Demo model during the first look.
     var brainProviderSpec: String {
@@ -1868,9 +1964,14 @@ final class AppState: ObservableObject {
     /// Live on: the mic streams continuously to the live model, which watches
     /// the screen and acts through the same safety gate and modes.
     func setLive(_ on: Bool) {
+        if !on { wantsLive = false; endLive(notify: true); return }
         if on == live { return }
         liveError = nil
-        if !on { wantsLive = false; endLive(notify: true); return }
+        if firstLook || visibleRouteBlock != nil {
+            wantsLive = false
+            liveError = visibleRouteBlock ?? "Live is off during the first look."
+            return
+        }
         // Live streams the mic to its model: refused while the voice stays on
         // this Mac (the brain refuses it too), before asking for any consent.
         if voiceKeptLocal || voiceStaysLocal {
@@ -1884,6 +1985,11 @@ final class AppState: ObservableObject {
             wantsLive = true
             needsDisclosure = true
             showDisclosure()
+            return
+        }
+        guard session != nil && status == .connected else {
+            wantsLive = true
+            if status != .connecting { connect() }
             return
         }
         if listening { stopListening() }
@@ -1913,6 +2019,7 @@ final class AppState: ObservableObject {
 
     /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
     func startListening() {
+        guard !firstLook, visibleRouteBlock == nil else { return }
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once
         guard !listening, !live else { return }
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }

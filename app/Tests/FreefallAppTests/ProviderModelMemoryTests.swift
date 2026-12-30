@@ -104,3 +104,54 @@ private func preselected(_ name: String) -> String { ModelChoice.preselectedMode
         store.removePersistentDomain(forName: suite)
     }
 }
+
+@MainActor
+@Test func openCodeDraftsAreAtomicAndNeverAuthorizeDesktopUse() {
+    let suite = "ai.freefall.app.provider-model-tests.opencode"
+    let (state, store) = modelState(suite, provider: "OpenRouter", model: "fixture/router")
+    defer { store.removePersistentDomain(forName: suite) }
+    state.chooseModel("OpenCode")
+    #expect(state.model.isEmpty)
+    var applied = 0
+    state.applyBrainSettings = { applied += 1 }
+    #expect(!state.applyModelDraft("partial", for: "OpenCode"))
+    #expect(store.string(forKey: "model") == "" && applied == 0)
+    #expect(state.applyModelDraft("Route/Org/Model:v2", for: "OpenCode"))
+    #expect(state.applyModelDraft("Route/Org/Model:v2", for: "OpenCode"))
+    #expect(state.providerSpec == "opencode:Route/Org/Model:v2" && applied == 1)
+    state.chooseModel("OpenRouter")
+    #expect(state.providerSpec == "openrouter:fixture/router")
+    #expect(!state.applyModelDraft("stale/edit", for: "OpenCode"))
+    state.chooseModel("OpenCode")
+    #expect(state.model == "Route/Org/Model:v2")
+    let reopened = AppState(store: store)
+    var starts = 0
+    reopened.ensureBrain = { _, _ in starts += 1 }
+    reopened.consent = Disclosure.Consent(accepted: Set(reopened.shownRecipients))
+    reopened.connect()
+    #expect(starts == 0 && reopened.session == nil && reopened.brainAccounts.isEmpty)
+    #expect(reopened.brainNote == OpenCodeSelection.blocked)
+    #expect(reopened.sendingText.contains("blocked") && reopened.menuBarTitle == "Sharing blocked")
+    #expect(OnboardingView.manualProviders.contains { $0.value == "OpenCode" })
+}
+
+@MainActor
+@Test func unknownPersistedProviderIsNotRewrittenOrStarted() {
+    let suite = "ai.freefall.app.provider-model-tests.unknown"
+    let (s, store) = modelState(suite, provider: "Future vendor", model: "kept")
+    defer { store.removePersistentDomain(forName: suite) }
+    #expect(s.provider == "Future vendor" && store.string(forKey: "provider") == "Future vendor")
+    #expect(s.providerSpec.isEmpty)
+    s.ensureBrain = { _, _ in Issue.record("unexpected fallback launch") }
+    s.connect()
+    #expect(s.session == nil && s.brainNote == OpenCodeSelection.unknownProvider)
+}
+
+@Test func catalogOnlyAcceptsExactUniqueVisionPairs() {
+    let pair = "Fixture/vision"
+    let raw = #"{"vendor":"opencode","models":[{"id":"Fixture/vision","vision":true}]}"#
+    #expect(OpenCodeMetadata.result(Data(raw.utf8), pair: pair)?.contains("Exact pair listed") == true)
+    #expect(OpenCodeMetadata.result(Data(raw.utf8), pair: "fixture/vision")?.contains("not listed") == true)
+    #expect(OpenCodeMetadata.result(Data(raw.replacingOccurrences(of: "opencode", with: "openrouter").utf8), pair: pair) == nil)
+    #expect(OpenCodeMetadata.result(Data(repeating: 0, count: OpenCodeMetadata.limit + 1), pair: pair) == nil)
+}

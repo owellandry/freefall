@@ -160,3 +160,38 @@ import Testing
         #expect(note.contains("port 8765") && note.contains("Start the brain automatically"))
     }
 }
+
+extension BrainProofTests {
+    @Test func reportedRouteIsCheckedBeforeStateCaptureAndConnected() {
+        let (s, sent) = session(owner: false)
+        var authorizationCalls = 0
+        var connected = 0
+        s.events.authorizeReportedRoute = { _ in
+            authorizationCalls += 1
+            #expect(!s.brainVerified && s.capturer == nil && s.stateTimer == nil && s.blankTimer == nil)
+            return false
+        }
+        s.events.connected = { _ in connected += 1 }
+        s.opened()
+        s.sendText("before handshake")
+        s.handle(commands)
+        s.handle(created(proof: nil))
+        s.handle(created(proof: nil))  // a late event cannot resurrect a denied session
+        s.sendText("after rejection")
+        #expect(authorizationCalls == 1 && connected == 0 && s.closed)
+        #expect(s.sessionID == nil && s.capturer == nil && s.stateTimer == nil && s.blankTimer == nil)
+        #expect(sent.value.map(\.type) == [EventType.sessionCreate])
+    }
+
+    @Test func legacyHeadlessConsumerCannotEnableOpenCodeWithScreenLocal() {
+        let (s, sent) = session(owner: false)
+        var reason: String?
+        s.events.disconnected = { reason = $0 }
+        s.opened()
+        s.handle(Envelope(type: EventType.sessionCreated, ts: 0,
+                          data: ["session": "s_fixture", "provider": "opencode:fixture/demo-vision", "screen_local": true]))
+        #expect(reason == OpenCodeSelection.blocked && s.closed)
+        #expect(s.sessionID == nil && s.stateTimer == nil && s.capturer == nil)
+        #expect(sent.value.map(\.type) == [EventType.sessionCreate])
+    }
+}

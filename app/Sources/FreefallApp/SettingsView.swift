@@ -189,11 +189,15 @@ struct SettingsView: View {
                     Picker("", selection: Binding(get: { state.provider }, set: { state.chooseModel($0) })) {
                         ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
                     }.labelsHidden().frame(width: 110)
-                    TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
-                        .onSubmit { state.brainSettingsChanged() }
+                    PlannerModelEditor(state: state, width: 130)
+                        .disabled(BrainLaunch.provider(named: state.provider).scripted)
                 }
             }
-            ModelPicksNote(provider: state.provider, model: state.model)
+            if state.provider == OpenCodeSelection.providerName {
+                OpenCodeDiagnostic(state: state)
+            } else if let reason = state.routeBlock {
+                Text(reason).foregroundStyle(P.ink2)
+            } else { ModelPicksNote(provider: state.provider, model: state.model) }
             ChatGPTPlanRow(state: state)
         }
     }
@@ -263,16 +267,18 @@ struct SettingsView: View {
                     }
                 }
                 Text(state.sendingText + ".").font(T.callout).foregroundStyle(P.ink2)
-                Text(state.captureMode == .screen
+                if state.visibleRouteBlock == nil {
+                    Text(state.captureMode == .screen
                      ? "Freefall sees your whole screen — not just one page or window — so it can work across apps, plus the text and controls of the app you ask Freefall to use, even when another window covers it, and your voice."
                      : "Private mode (one app only): only that app's windows are sent; everything else is blacked out, and Freefall reads and acts in that app only. Multi-app tasks need whole screen.")
                     .font(T.callout).foregroundStyle(P.ink2)
-                if state.companion.memoryEnabled {
+                }
+                if state.visibleRouteBlock == nil && state.companion.memoryEnabled {
                     Text(state.shownRecipients.isEmpty ? Disclosure.memoryLocal : Disclosure.memorySent)
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
                 if appNotes.answer.enabled, !appNotes.answer.apps.isEmpty {
-                    Text(Disclosure.appNotesLine(recipient: state.notesRecipient))
+                    Text(state.visibleRouteBlock == nil ? Disclosure.appNotesLine(recipient: state.notesRecipient) : "Sharing is blocked; app notes are not sent.")
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
             }
@@ -516,7 +522,7 @@ struct SettingsView: View {
         Section(header: FormHeader("Notes for one app")) {
             Text("Instructions the model follows in one app only, such as how to sign emails in your mail app. An app's notes are sent only with requests while that app is the one Freefall works in or the one in front, never for other apps. They never turn confirmations off.")
                 .font(T.callout).foregroundStyle(P.ink2)
-            Text(Disclosure.appNotesLine(recipient: state.notesRecipient)).font(T.callout).foregroundStyle(P.ink2)
+            Text(state.visibleRouteBlock == nil ? Disclosure.appNotesLine(recipient: state.notesRecipient) : "Sharing is blocked; app notes are not sent.").font(T.callout).foregroundStyle(P.ink2)
             if !appNotes.answer.enabled {
                 Text("Notes are off in the brain's config (app_notes = false), so none are sent.")
                     .font(T.callout).foregroundStyle(P.ink3)

@@ -16,6 +16,7 @@ public enum BrainLaunch {
         public var scripted: Bool { vendor == "fake" }
         /// The model the brain runs for `value`: trimmed, or the default when blank.
         public func resolvedModel(_ value: String?) -> String {
+            if vendor == "opencode" { return value ?? "" }
             let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return trimmed.isEmpty ? defaultModel : trimmed
         }
@@ -60,6 +61,8 @@ public enum BrainLaunch {
                  defaultModel: "qwen3-vl:4b-instruct", keyHint: "Runs on this Mac with Ollama, no key needed"),
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
                  defaultModel: "default", keyHint: "Uses your own Codex CLI (codex login), no API key"),
+        Provider(name: OpenCodeSelection.providerName, vendor: "opencode", keyAccount: nil,
+                 defaultModel: "", keyHint: "OpenCode 2.7.0 server; diagnostics only"),
         Provider(name: "Demo", vendor: "fake", keyAccount: nil,
                  defaultModel: "demo", keyHint: "A scripted model for a first look: no key, no network"),
     ]
@@ -89,7 +92,7 @@ public enum BrainLaunch {
     /// and every Keychain account name, in any case (public #1220).
     static func isInheritedAPIKeyEnv(_ name: String) -> Bool {
         let upper = name.uppercased()
-        return upper.hasSuffix("_API_KEY") || keyAccounts.contains(upper)
+        return upper == "OPENCODE_PASSWORD" || upper == "OPENCODE_SERVER_PASSWORD" || upper.hasSuffix("_API_KEY") || keyAccounts.contains(upper)
     }
 
     /// Environment for the brain the app starts: the app's own environment
@@ -295,24 +298,33 @@ public enum BrainLaunch {
     }
 
     public static func provider(named name: String) -> Provider {
-        providers.first { $0.name.lowercased() == name.lowercased() } ?? providers[0]
+        knownProvider(named: name) ?? Provider(name: name, vendor: "unavailable", keyAccount: nil,
+                                                defaultModel: "", keyHint: OpenCodeSelection.unknownProvider)
+    }
+
+    public static func knownProvider(named name: String) -> Provider? {
+        providers.first { $0.name.lowercased() == name.lowercased() }
     }
 
     /// What to run once before the Local model works: the exact `ollama pull`
     /// for the model that will be used (the default when the field is empty).
     /// Freefall never downloads it, so the onboarding names the command.
-    public static func localPullHint(model: String) -> String {
+    public static func localPullHint(model: String, baseURL: String? = nil) -> String {
         let m = model.trimmingCharacters(in: .whitespacesAndNewlines)
         let local = provider(named: "Local")
         let name = m.isEmpty ? local.defaultModel : m
+        if let destination = Disclosure.localModelRecipient(model: name, baseURL: baseURL) {
+            return "This Ollama model sends requests to " + destination + "."
+        }
         let size = name == local.defaultModel ? " (a 3.3 GB download)" : ""
-        return "Ollama on this Mac. No key, no cloud. Install Ollama, then run ollama pull \(name) once in "
+        return "Ollama on this Mac. Install Ollama, then run ollama pull \(name) once in "
             + "Terminal\(size). Freefall never downloads it for you."
     }
 
     /// "OpenRouter" + "google/gemini-3.1-flash-lite" -> "openrouter:google/gemini-3.1-flash-lite".
     public static func spec(provider name: String, model: String) -> String {
-        let p = provider(named: name)
+        guard let p = knownProvider(named: name) else { return "" }
+        if p.vendor == "opencode" { return OpenCodeSelection.validPair(model) ? "opencode:" + model : "" }
         return "\(p.vendor):\(p.resolvedModel(model))"
     }
 
