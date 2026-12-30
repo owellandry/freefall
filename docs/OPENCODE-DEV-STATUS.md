@@ -87,3 +87,7 @@ On an isolated interactive Windows desktop with Python 3.12, Tk and Freefall ins
 The Windows backend injects clicks, Unicode text and Tab. Before each operation the harness checks the expected command and local gate. It verifies field values and keyboard focus after each step. The final focus must be back in the first window. The normal desktop, other applications and MCP remain unqualified. This does not change the default planner for unrelated tasks.
 
 Live Go on Linux completed seven actions with synthetic images and an in-memory executor. The replay test uses the resulting commands. Run `FREEFALL_WINDOWS_INPUT_TEST=1` in the environment of a dedicated Windows runner with `python -m pytest tests/test_opencode_windows.py` to verify SendInput offline. Do not run alongside other live input tests. The six targeted Linux modules reported 173 passed, one platform skip and one warning.
+
+## CLI environment loading
+
+The CLI loads API keys and FREEFALL_ settings before argument parsing and redaction setup. Existing environment entries win. Targeted Python checks: 86 passed, native Windows test skipped. No credentials or network inference used.

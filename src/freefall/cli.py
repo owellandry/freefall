@@ -2549,14 +2549,37 @@ def cmd_mcp(args):
     run(args.http)
 
 
+def _load_dotenv() -> None:
+    """Use the installed checkout and user config only, never an arbitrary working directory."""
+    from dotenv import dotenv_values
+
+    package = Path(__file__).resolve().parent
+    paths = [Path.home() / ".config" / "freefall" / ".env"]
+    if package.parent.name == "src" and (package.parent.parent / "pyproject.toml").is_file():
+        paths.insert(0, package.parent.parent / ".env")
+    for path in paths:
+        if not path.is_file():
+            continue
+        try:
+            values = dotenv_values(path, encoding="utf-8-sig", interpolate=False)
+        except (OSError, UnicodeError):
+            raise ConfigError("Cannot read Freefall .env. Check permissions and UTF-8 encoding.") from None
+        for name, value in values.items():
+            if value and (name.endswith("_API_KEY") or name.startswith("FREEFALL_")):
+                if "\x00" in value:
+                    raise ConfigError("Invalid Freefall .env value. Save the file as UTF-8.")
+                os.environ.setdefault(name, value)
+
+
 def main(argv: list[str] | None = None) -> int:
     from .redact import install_output_redaction
 
     # No key reaches the terminal or the app's brain log, from any code path:
     # prints, errors, warnings, log records and uncaught tracebacks alike.
-    install_output_redaction()
-    args = build_parser().parse_args(argv)
     try:
+        _load_dotenv()
+        install_output_redaction()
+        args = build_parser().parse_args(argv)
         return int(args.func(args) or 0)
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
